@@ -2514,6 +2514,7 @@ pub enum Action {
     CoopCopyPlayerUid,
     CoopSummonAllFriends,
     CoopToggleAutoTpHost,
+    CoopToggleSaveSync,
     CoopToggleAcceptSummons,
     CoopToggleFriendlyFire,
     CoopToggleCompass,
@@ -12168,6 +12169,7 @@ impl MenyooState {
             | Action::CoopCopyPlayerUid
             | Action::CoopSummonAllFriends
             | Action::CoopToggleAutoTpHost
+            | Action::CoopToggleSaveSync
             | Action::CoopToggleAcceptSummons
             | Action::CoopToggleFriendlyFire
             | Action::CoopTogglePassiveMode
@@ -24204,6 +24206,7 @@ impl MenyooState {
             | Action::CoopCopyPlayerUid
             | Action::CoopSummonAllFriends
             | Action::CoopToggleAutoTpHost
+            | Action::CoopToggleSaveSync
             | Action::CoopToggleAcceptSummons
             | Action::CoopToggleFriendlyFire
             | Action::CoopTogglePassiveMode
@@ -30473,6 +30476,7 @@ mod tests {
         //    Reset state first so descriptions are deterministic baseline values.
         s.reset_all_to_vanilla();
         s.cfg.developer_mode = true;
+        crate::i18n::init_languages(&dir, "en");
         // Re-collect all BFS-reachable submenus including developer_mode=true.
         let mut all_reachable: Vec<SubmenuId> = vec![SubmenuId::MainMenu];
         let mut rq: std::collections::VecDeque<SubmenuId> = std::collections::VecDeque::new();
@@ -31186,7 +31190,7 @@ mod tests {
             .filter(|it| !it.is_break)
             .map(|it| it.label)
             .collect();
-        assert_eq!(sess_rows.len(), 15, "Session Options must stay clean 15 human rows: {sess_rows:?}");
+        assert_eq!(sess_rows.len(), 16, "Session Options must stay clean 16 human rows: {sess_rows:?}");
         assert_eq!(sess_rows[0], "Display Name");
         assert_eq!(sess_rows[1], "Player UID");
         assert_eq!(sess_rows[2], "Copy Player UID");
@@ -31199,9 +31203,10 @@ mod tests {
         assert_eq!(sess_rows[9], "Shared Wanted Level");
         assert_eq!(sess_rows[10], "Accept Host Summons");
         assert_eq!(sess_rows[11], "Traffic & Crowds");
-        assert_eq!(sess_rows[12], "HUD & Chat");
-        assert_eq!(sess_rows[13], "Party Modes");
-        assert_eq!(sess_rows[14], "Advanced Network");
+        assert_eq!(sess_rows[12], "Sync Host Save on Join");
+        assert_eq!(sess_rows[13], "HUD & Chat");
+        assert_eq!(sess_rows[14], "Party Modes");
+        assert_eq!(sess_rows[15], "Advanced Network");
 
         crate::coop::set_session_mode(crate::coop::CoopSessionMode::SharedWorld);
         s.execute(Action::CoopToggleEmptyWorld, 1);

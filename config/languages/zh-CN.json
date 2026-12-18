@@ -6010,6 +6010,9 @@
     "Traffic & Crowds": "交通与行人",
     "Normal keeps synced streets; Empty clears ambient traffic & crowds in Free Roam.": "“正常”保持街道同步；“空城”在自由漫游中清空环境车流与行人。",
     "Free Cam / Spooner Hotkey": "自由视角 / Spooner 快捷键",
-    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "经典 Spooner / 自由视角全局快捷键（默认 F9；按退格或设为“无”可禁用）。"
+    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "经典 Spooner / 自由视角全局快捷键（默认 F9；按退格或设为“无”可禁用）。",
+    "Sync Host Save on Join": "加入时同步房主存档",
+    "Downloads the Host story save. Your saves restore when you leave.": "下载房主剧情存档。离开后会恢复你自己的存档。",
+    "Save Sync Status": "存档同步状态"
   }
 }

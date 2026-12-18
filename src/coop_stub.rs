@@ -232,6 +232,27 @@ pub const DOOR_MASK_ALL: u8 = 0x3F;
 pub const PEER_SPAWN_BUBBLE_RADIUS_M: f32 = 245.0;
 pub const PEER_DESPAWN_BUBBLE_RADIUS_M: f32 = 260.0;
 
+#[inline]
+pub fn score_coop_spawn_priority_local(
+    dist_m: f32,
+    is_remote_player: bool,
+    is_peer_vehicle: bool,
+    is_mission: bool,
+) -> i32 {
+    if !dist_m.is_finite() || dist_m < 0.0 {
+        return -1_000_000;
+    }
+    let mut score = ((400.0 - dist_m.min(400.0)) * 20.0) as i32;
+    if is_remote_player {
+        score += 50_000;
+    } else if is_peer_vehicle {
+        score += 40_000;
+    } else if is_mission {
+        score += 20_000;
+    }
+    score
+}
+
 pub const RACE_PHASE_IDLE: u8 = 0;
 pub const RACE_PHASE_COUNTDOWN: u8 = 1;
 pub const RACE_PHASE_LIVE: u8 = 2;
@@ -291,9 +312,9 @@ pub fn distance_tiered_tx_interval_ms(dist_m: f32) -> u64 {
     } else if dist_m < 150.0 {
         33
     } else if dist_m < 260.0 {
-        66
+        50
     } else {
-        250
+        125
     }
 }
 
@@ -2090,7 +2111,7 @@ pub fn ride_along_peer_id() -> u32 { 0 }
 #[inline(always)]
 pub fn set_ride_along_peer(_peer_id: u32) {}
 pub const PASSENGER_JITTER_GRACE_MS: u64 = 400;
-pub const PED_MODEL_STREAM_GRACE_TICKS: u64 = 45;
+pub const PED_MODEL_STREAM_GRACE_TICKS: u64 = 18;
 #[inline(always)]
 pub fn sync_natural_passenger_state(
     _local_veh_ptr: u64,

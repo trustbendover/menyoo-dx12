@@ -3962,7 +3962,7 @@ impl KillNoticePacket {
     }
 }
 
-/// Unified typed envelope across all `MYCP` v3 packet kinds (`1..=10`).
+/// Unified typed envelope across all `MYCP` v3 packet kinds (`1..=11`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum MycpPacket {
     State(CoopStatePacket),
@@ -3973,6 +3973,7 @@ pub enum MycpPacket {
     PartySync(PartySyncPacket),
     Chat(ChatPacket),
     KillNotice(KillNoticePacket),
+    SaveSync(crate::save_sync::SaveSyncPacket),
 }
 
 impl MycpPacket {
@@ -3987,6 +3988,7 @@ impl MycpPacket {
             Self::PartySync(p) => p.encode(),
             Self::Chat(p) => p.encode(),
             Self::KillNotice(p) => p.encode(),
+            Self::SaveSync(p) => p.encode().unwrap_or_default(),
         }
     }
 
@@ -4008,6 +4010,9 @@ impl MycpPacket {
             PKT_PARTY_SYNC => PartySyncPacket::decode(buf).map(Self::PartySync),
             PKT_CHAT => ChatPacket::decode(buf).map(Self::Chat),
             PKT_KILL_NOTICE => KillNoticePacket::decode(buf).map(Self::KillNotice),
+            crate::save_sync::PKT_SAVE_SYNC => {
+                crate::save_sync::SaveSyncPacket::decode(buf).map(Self::SaveSync)
+            }
             _ => None,
         }
     }

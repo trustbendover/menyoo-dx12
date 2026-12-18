@@ -6010,6 +6010,9 @@
     "Traffic & Crowds": "Trafik ve Kalabalık",
     "Normal keeps synced streets; Empty clears ambient traffic & crowds in Free Roam.": "Normal sokakları senkronize tutar; Boş ise serbest modda trafik ve kalabalığı siler.",
     "Free Cam / Spooner Hotkey": "Serbest Kamera / Spooner Tuşu",
-    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Spooner / Serbest Kamera genel tuşu (varsayılan F9; Silme veya Yok kapatır)."
+    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Spooner / Serbest Kamera genel tuşu (varsayılan F9; Silme veya Yok kapatır).",
+    "Sync Host Save on Join": "Katilinca Host kaydini esitle",
+    "Downloads the Host story save. Your saves restore when you leave.": "Host hikaye kaydini indirir. Cikinca kendi kayitlariniz geri gelir.",
+    "Save Sync Status": "Kayit esitleme durumu"
   }
 }

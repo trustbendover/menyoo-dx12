@@ -2,6 +2,13 @@
 
 All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay + cleanroom trainer).
 
+## [Unreleased]
+
+### Story Co-Op Save Sync, Desync & Spawn Fixes
+- **Automatic Host save sync with guest save safety:** Joining guests can download and load the Host story save. Original guest saves are backed up and restored on leave, Host disconnect, and crash recovery, then Story reload is triggered automatically.
+- **Tighter Host/Guest sync:** Faster mid/far state transmit rates, a slightly larger WAN interpolation window, and quicker world-sync updates reduce visible desync.
+- **Faster entity spawn-in:** Nearby players, vehicles, and world entities preload models sooner, retry more often, and fall back faster so guests see less pop-in.
+
 ## [4.3.1] - 2026-12-15
 
 ### Open Source & Antivirus False-Positive Fixes

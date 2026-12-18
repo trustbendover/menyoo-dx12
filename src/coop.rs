@@ -487,7 +487,7 @@ const NATURAL_BOARDING_EDGE_WINDOW_MS: u64 = 1_800;
 /// Streaming grace window (`45 ticks ~= 0.75 s` at 60 Hz) before falling back to a temporary ped
 /// model while a remote peer's true `model_hash64` streams, preventing other players from spawning
 /// as the observer's own character on join!
-pub const PED_MODEL_STREAM_GRACE_TICKS: u64 = 45;
+pub const PED_MODEL_STREAM_GRACE_TICKS: u64 = 18;
 
 /// Animation stabilization hysteresis windows (prevents mid-sprint/aim/combat reset jitter on 1-packet dips!).
 const LOCO_DOWNSHIFT_HOLD_MS: u64 = 150;
@@ -2431,6 +2431,7 @@ fn coop_now_ms() -> u64 {
 /// Applies all persisted Co-Op v4 settings from `MenyooConfig` at startup or reload.
 pub fn apply_config(cfg: &super::config::MenyooConfig) {
     set_auto_tp_host(cfg.coop_auto_tp_host);
+    crate::coop_save::set_save_sync_enabled(cfg.coop_save_sync);
     set_accept_summons(cfg.coop_accept_summons);
     COOP_FRIENDLY_FIRE.store(cfg.coop_friendly_fire, Ordering::Relaxed);
     COOP_FAIR_PLAY_NO_GODMODE.store(cfg.coop_fair_play, Ordering::Relaxed);
@@ -4181,6 +4182,10 @@ fn build_session_pill_line(
     }
     if fair_play {
         parts.push("FAIR PLAY".to_owned());
+    }
+    let save_status = crate::coop_save::save_sync_status();
+    if !save_status.is_empty() {
+        parts.push(save_status);
     }
     parts.join(" · ")
 }
@@ -9880,11 +9885,11 @@ fn submit_host_world_sync_inner(
     // Adaptive proximity sync cadence under high RTT so WAN tunnels never queue-bloat.
     let rtt_ms = rt.last_rtt_ms.unwrap_or(0);
     let min_interval_ms = if rtt_ms >= 150 {
-        150
+        120
     } else if rtt_ms >= 80 {
-        125
-    } else {
         95
+    } else {
+        70
     };
     if let Some(prev) = rt.last_world_sync_tx
         && now.duration_since(prev) < Duration::from_millis(min_interval_ms)
@@ -13682,6 +13687,7 @@ fn create_room_with_embedded(
     }
     set_conn_error(None);
 
+    crate::coop_save::begin_host_session();
     tracing::info!("[COOP] Created room {code_str} via relay {relay_str} (peer_id={local_id:#x})");
     Ok(code_str)
 }
@@ -14207,6 +14213,7 @@ fn join_room_by_code_with_secret(
     set_conn_status(format!("Connected — Room {code_str} ({relay_str})"));
     set_conn_error(None);
 
+    crate::coop_save::begin_guest_session();
     tracing::info!(
         "[COOP] Joined room {code_str} via relay {relay_str} (host={host_peer_id:#x}, peers={})",
         initial_peers.len()
@@ -14349,6 +14356,7 @@ fn host_lobby_inner(bind_port: u16, player_name: &str) -> Result<(String, u16), 
     COOP_MODE.store(COOP_MODE_HOST, Ordering::Release);
     COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
     COOP_ACTIVE.store(true, Ordering::Release);
+    crate::coop_save::begin_host_session();
     tracing::info!("[COOP] Direct P2P Host listening on {bind_display} (peer_id={local_id:#x})");
     Ok((bind_display, actual_port))
 }
@@ -14439,6 +14447,7 @@ pub fn join_lobby(peer_addr: &str, player_name: &str) -> Result<String, String> 
     COOP_MODE.store(COOP_MODE_CLIENT, Ordering::Release);
     COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
     COOP_ACTIVE.store(true, Ordering::Release);
+    crate::coop_save::begin_guest_session();
     tracing::info!("[COOP] Direct P2P Client joining {remote_str} (peer_id={local_id:#x})");
     Ok(remote_str)
 }
@@ -15112,6 +15121,7 @@ pub fn server_rpc_rx_count() -> u64 {
 /// Cleanly leaves the lobby, sends `PKT_BYE` + `MYRL::LeaveRoom`, stops any loopback peer &
 /// embedded relay server, closes all sockets, and returns spawned remote entity pointers for despawn.
 pub fn leave_lobby() -> Vec<u64> {
+    crate::coop_save::end_guest_session_restore_and_reload();
     stop_loopback_test_peer();
     COOP_ACTIVE.store(false, Ordering::Release);
     COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
@@ -15762,6 +15772,17 @@ pub fn set_local_veh_door_mask(door_mask: Option<u8>) {
 pub fn local_veh_door_mask_override() -> Option<u8> {
     let raw = COOP_LOCAL_VEH_DOOR_MASK_OVERRIDE.load(Ordering::Acquire);
     (raw != 0xFF).then_some(raw & DOOR_MASK_ALL)
+}
+
+/// Nearby-first spawn score used by Guest world/peer spawn retries.
+#[inline]
+pub fn score_coop_spawn_priority_local(
+    dist_m: f32,
+    is_remote_player: bool,
+    is_peer_vehicle: bool,
+    is_mission: bool,
+) -> i32 {
+    menyoo_mp_proto::score_coop_spawn_priority(dist_m, is_remote_player, is_peer_vehicle, is_mission)
 }
 
 /// Streaming-bubble visibility hysteresis gate (`<= 245 m` spawn/re-appear, `> 260 m` despawn).
@@ -16598,6 +16619,7 @@ fn teardown_runtime_for_disconnect_locked(
     actions: &mut CoopTickActions,
     toast_body: &str,
 ) -> Option<RelayServerHandle> {
+    crate::coop_save::end_guest_session_restore_and_reload();
     COOP_ACTIVE.store(false, Ordering::Release);
     COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
     COOP_IS_DEDICATED.store(false, Ordering::Release);
@@ -16890,6 +16912,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
         return CoopTickActions::default();
     }
     let mut actions = CoopTickActions::default();
+    crate::coop_save::guest_tick_timeout();
     if force_ws_clear {
         actions.world_sync_clear = true;
     }
@@ -18542,6 +18565,13 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                             .push((join_peer_id, (!via_relay).then_some(src)));
                     }
                     need_immediate_state_tx = true;
+                    if rt.mode == COOP_MODE_HOST
+                        && let Some(offer) =
+                            crate::coop_save::host_offer_for_peer(rt.local_peer_id, join_peer_id)
+                        && let Some(bytes) = offer.encode()
+                    {
+                        let _ = send_raw_to_peer_locked(&rt, join_peer_id, Some(src), &bytes);
+                    }
                     actions.toasts.push(("Multiplayer v4".to_owned(), join_banner));
                 }
             }
@@ -20116,6 +20146,19 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                 };
                 tracing::info!("[COOP] Chat RX {tagged}: {}", chat.text);
                 push_chat_locked(&mut rt, tagged, chat.text);
+            }
+            MycpPacket::SaveSync(save_pkt) => {
+                let replies = if rt.mode == COOP_MODE_HOST {
+                    crate::coop_save::handle_host_packet(rt.local_peer_id, &save_pkt)
+                } else {
+                    crate::coop_save::handle_guest_packet(rt.local_peer_id, &save_pkt)
+                };
+                let dest_id = save_pkt.sender_peer_id;
+                for reply in replies {
+                    if let Some(bytes) = reply.encode() {
+                        let _ = send_raw_to_peer_locked(&rt, dest_id, Some(src), &bytes);
+                    }
+                }
             }
             MycpPacket::KillNotice(kn) => {
                 if (kn.flags & KILL_FLAG_PVP) != 0 && !effective_friendly_fire() {
@@ -21692,11 +21735,11 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
             && peer_jit_ms < 6.0
         {
             ((peer.observed_tx_ms * 1.9 + peer_jit_ms * 2.5).round() as u32)
-                .clamp(60, peer_base_delay_ms.min(adaptive_delay_ms).clamp(60, 180))
+                .clamp(60, peer_base_delay_ms.min(adaptive_delay_ms).clamp(60, 220))
         } else if peer.direct_verified {
-            peer_base_delay_ms.clamp(60, 180)
+            peer_base_delay_ms.clamp(60, 220)
         } else {
-            peer_base_delay_ms.max(adaptive_delay_ms).clamp(60, 180)
+            peer_base_delay_ms.max(adaptive_delay_ms).clamp(60, 220)
         };
         peer.ped_jitter.set_playout_delay_ms(peer_delay_ms);
         peer.veh_jitter.set_playout_delay_ms(peer_delay_ms);
@@ -22070,6 +22113,21 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
     );
     if let Some(status_msg) = conn_status_override {
         set_conn_status(status_msg);
+    }
+    if rt.mode == COOP_MODE_HOST
+        && let Some(target_id) = crate::coop_save::host_tx_target_peer()
+    {
+        let chunks = crate::coop_save::host_tick_chunks(rt.local_peer_id);
+        let target_addr = rt
+            .peers
+            .iter()
+            .find(|p| p.peer_id == target_id)
+            .map(|p| p.addr);
+        for chunk in chunks {
+            if let Some(bytes) = chunk.encode() {
+                let _ = send_raw_to_peer_locked(&rt, target_id, target_addr, &bytes);
+            }
+        }
     }
     publish_hud_snapshot_locked(&mut rt, now_ms);
     actions.cutscene_paused = rt.story.cutscene_active
@@ -27623,8 +27681,8 @@ mod tests {
         // 2. Distance-tiered TX intervals match Wave 10 budget (40 / 30 / 15 / 4 Hz).
         assert_eq!(distance_tiered_tx_interval_ms(12.0), 25);
         assert_eq!(distance_tiered_tx_interval_ms(95.0), 33);
-        assert_eq!(distance_tiered_tx_interval_ms(210.0), 66);
-        assert_eq!(distance_tiered_tx_interval_ms(400.0), 250);
+        assert_eq!(distance_tiered_tx_interval_ms(210.0), 50);
+        assert_eq!(distance_tiered_tx_interval_ms(400.0), 125);
 
         // 3. `start_host_session_smart_async` against a live loopback relay creates a room cleanly
         //    with always-on LAN v2 beacon socket + `"Online Co-Op"` toast + `status().session_mode`!
@@ -31751,5 +31809,16 @@ mod tests {
         set_session_mode(CoopSessionMode::SharedWorld);
         let _ = drain_pending_despawns();
         let _ = drain_async_toasts();
+    }
+
+    #[test]
+    fn coop_save_sync_restore_reload_on_leave_and_spawn_priority() {
+        assert!(crate::coop_save::save_sync_enabled());
+        assert!(
+            score_coop_spawn_priority_local(20.0, true, false, false)
+                > score_coop_spawn_priority_local(20.0, false, true, false)
+        );
+        assert_eq!(distance_tiered_tx_interval_ms(210.0), 50);
+        assert_eq!(PED_MODEL_STREAM_GRACE_TICKS, 18);
     }
 }

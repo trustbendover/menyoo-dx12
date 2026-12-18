@@ -23,9 +23,10 @@ pub const DEFAULT_PLAYOUT_DELAY_MS: u32 = 100;
 /// Adaptive interpolation buffer floor (`60 ms`) for low-latency LAN/fiber links.
 pub const MIN_ADAPTIVE_INTERP_DELAY_MS: f32 = 60.0;
 
-/// Adaptive interpolation buffer ceiling (`180 ms`): `SenderClockMapper` already removes constant
+/// Adaptive interpolation buffer ceiling (`220 ms`): `SenderClockMapper` already removes constant
 /// one-way RTT so playout delay tracks `1.5 * tx_interval_ms + 2.5 * jitter_ms` without double-counting RTT!
-pub const MAX_ADAPTIVE_INTERP_DELAY_MS: f32 = 180.0;
+/// Raised from `180 ms` so Relay / WAN jitter no longer forces premature extrapolation snap-back.
+pub const MAX_ADAPTIVE_INTERP_DELAY_MS: f32 = 220.0;
 
 /// Baseline 30 Hz state transmit interval (`33.3 ms`) used in `AdaptiveJitterEstimator`.
 pub const DEFAULT_TX_INTERVAL_MS: f32 = 33.3;
@@ -127,7 +128,7 @@ pub fn quat_to_basis_axes(q: Quat) -> ([f32; 3], [f32; 3], [f32; 3]) {
 }
 
 /// EWMA RTT & RFC 3550-style jitter estimator driving dynamic interpolation buffer depth
-/// (`interp_delay_ms = clamp(1.5 * tx_interval_ms + 2.5 * jitter_ms, 60.0, 180.0)`).
+/// (`interp_delay_ms = clamp(1.5 * tx_interval_ms + 2.5 * jitter_ms, 60.0, 220.0)`).
 /// Because `SenderClockMapper` already absorbs steady one-way RTT, we never double-count `0.5 * rtt`!
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AdaptiveJitterEstimator {
@@ -965,11 +966,11 @@ pub fn update_stationary_ped_settle(
     }
 }
 
-/// Wave 10 distance-tiered `PKT_STATE` transmit pacing interval (ms) per remote peer:
+/// Distance-tiered `PKT_STATE` transmit pacing interval (ms) per remote peer:
 /// - `< 35 m`: `25 ms` (`40 Hz`) for razor-sharp close-quarters combat & tandem driving
 /// - `35..=150 m`: `33 ms` (`30 Hz`) for mid-range visibility
-/// - `150..=260 m`: `66 ms` (`15 Hz`) near bubble edge
-/// - `> 260 m`: `250 ms` (`4 Hz`) out-of-bubble compass/map tracking (-87% bandwidth!)
+/// - `150..=260 m`: `50 ms` (`20 Hz`) near bubble edge (was 15 Hz — too sparse for highway passes)
+/// - `> 260 m`: `125 ms` (`8 Hz`) out-of-bubble compass/map tracking
 #[inline]
 pub fn distance_tiered_tx_interval_ms(dist_m: f32) -> u64 {
     if !dist_m.is_finite() || dist_m < 0.0 {
@@ -979,9 +980,9 @@ pub fn distance_tiered_tx_interval_ms(dist_m: f32) -> u64 {
     } else if dist_m <= 150.0 {
         33
     } else if dist_m <= 260.0 {
-        66
+        50
     } else {
-        250
+        125
     }
 }
 

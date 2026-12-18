@@ -1606,6 +1606,9 @@ pub struct MenyooConfig {
     /// `v4.3.0`: Preferred 1-click Story Mode Co-Op party size (`2` = 2P Classic Duo, `4` = 4P Squad).
     pub coop_story_party_size: u8,
     pub coop_fair_play: bool,
+    /// Automatically download and load the Host story save when joining co-op (default `true`).
+    /// Guest originals are backed up first and restored on leave, Host disconnect, or crash recovery.
+    pub coop_save_sync: bool,
     /// Per-scenario First-Person camera X/Y/Z & FOV tables (`0=Walking, 1=Armed, 2=Aiming, 3=Driving`)
     /// for BOTH Native First-Person and Custom First-Person Mode (`[camera]`).
     pub native_fp_profiles: [FpScenarioProfile; FP_SCENARIO_COUNT],
@@ -2031,6 +2034,7 @@ impl Default for MenyooConfig {
             coop_lobby_max_players: 8,
             coop_story_party_size: 2,
             coop_fair_play: false,
+            coop_save_sync: true,
             native_fp_profiles: [FpScenarioProfile::NATIVE_DEFAULT; FP_SCENARIO_COUNT],
             custom_fp_profiles: [FpScenarioProfile::CUSTOM_DEFAULT; FP_SCENARIO_COUNT],
             fp_blend_speed: 10.0,
@@ -2937,6 +2941,9 @@ impl MenyooConfig {
                 ("coop", "auto_tp_host") => {
                     cfg.coop_auto_tp_host = b();
                 }
+                ("coop", "save_sync") | ("coop", "coop_save_sync") => {
+                    cfg.coop_save_sync = b();
+                }
                 ("coop", "accept_summons") | ("settings", "coop_accept_summons") => {
                     cfg.coop_accept_summons = b();
                 }
@@ -3686,6 +3693,7 @@ impl MenyooConfig {
              port = {}\n\
              relay_addr = {}\n\
              auto_tp_host = {}\n\
+             save_sync = {}\n\
              accept_summons = {}\n\
              friendly_fire = {}\n\
              story_sync = {}\n\
@@ -4002,6 +4010,7 @@ impl MenyooConfig {
             if self.coop_port < 1024 { 7788 } else { self.coop_port },
             if self.coop_relay_addr.trim().is_empty() { "127.0.0.1:27019" } else { self.coop_relay_addr.trim() },
             b(self.coop_auto_tp_host),
+            b(self.coop_save_sync),
             b(self.coop_accept_summons),
             b(self.coop_friendly_fire),
             b(self.coop_story_sync),
@@ -5473,6 +5482,7 @@ mod tests {
         let mut cfg = MenyooConfig::default();
         assert_eq!(cfg.coop_relay_addr, "127.0.0.1:27019");
         assert!(cfg.coop_auto_tp_host);
+        assert!(cfg.coop_save_sync);
         assert!(!cfg.coop_friendly_fire);
         assert!(cfg.coop_story_sync);
         assert!(cfg.coop_show_compass);

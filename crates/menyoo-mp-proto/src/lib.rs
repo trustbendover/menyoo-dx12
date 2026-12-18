@@ -10,9 +10,12 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+#[cfg(feature = "std")]
+pub mod guest_save;
 pub mod math_core;
 pub mod mycp;
 pub mod myrl;
+pub mod save_sync;
 pub mod sync_math;
 pub mod wire;
 
@@ -21,7 +24,10 @@ pub use math_core::{
     shortest_angle_delta_deg, sinf, sqrtf, tanf, vec3_add, vec3_dist, vec3_dot, vec3_len,
     vec3_scale, vec3_sub, wrap_angle_deg,
 };
+#[cfg(feature = "std")]
+pub use guest_save::*;
 pub use mycp::*;
 pub use myrl::*;
+pub use save_sync::*;
 pub use sync_math::*;
 pub use wire::*;
