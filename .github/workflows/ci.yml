@@ -51,7 +51,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($f in @('scripts\install.ps1', 'scripts\package-release.ps1')) {
+          foreach ($f in @('scripts\install.ps1', 'scripts\package-release.ps1', 'scripts\americas-detect.ps1', 'scripts\test-americas-detect.ps1')) {
               $tok = $null; $err = $null
               $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$tok, [ref]$err)
               if ($err -and $err.Count -gt 0) {
@@ -76,6 +76,43 @@ jobs:
       - name: Run full workspace tests
         shell: pwsh
         run: cargo test --workspace -- --test-threads=1
+
+      - name: Test Americas Launcher auto-detection
+        shell: pwsh
+        run: pwsh -NoProfile -File .\scripts\test-americas-detect.ps1
+
+  windows-release-zip:
+    name: Windows Ready-to-Install ZIP
+    runs-on: windows-latest
+    needs: [windows-build-and-test]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build ready-to-use Windows ZIP
+        shell: pwsh
+        run: |
+          $ver = "v4.3.1"
+          if ("${{ github.ref }}" -like "refs/tags/v*") { $ver = "${{ github.ref_name }}" }
+          .\scripts\package-release.ps1 -Version $ver -OutDir ".\dist" -BuildAllModes -SkipTests -NamesPath "none" -CardsPackZip "none"
+          if (-not (Test-Path ".\dist\Menyoo-DX12-$ver-Windows-x64.zip")) {
+            throw "Expected dist\Menyoo-DX12-$ver-Windows-x64.zip was not produced"
+          }
+          $zip = Get-Item ".\dist\Menyoo-DX12-$ver-Windows-x64.zip"
+          Write-Host "ZIP ready: $($zip.FullName) ($([math]::Round($zip.Length/1MB, 2)) MB)"
+
+      - name: Upload Windows ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Menyoo-DX12-Windows-x64
+          path: dist/Menyoo-DX12-*-Windows-x64.zip
+          if-no-files-found: error
 
   linux-server-test:
     name: Linux Server & Relay Tests
