@@ -33,6 +33,7 @@ param(
     [switch]$OneClick,
     [switch]$OneClickUninstall,
     [switch]$DetectOnly,
+    [switch]$ProbeOneClickProxy,
     [switch]$AllowDefenderExclusion
 )
 
@@ -726,6 +727,111 @@ function Test-ExeImportsDx12([string]$ExePath) {
     } catch {
         return $false
     }
+}
+
+function Test-ExeImportsNamedDll([string]$ExePath, [string]$DllName) {
+    if (-not $ExePath -or -not $DllName -or (-not (Test-Path -LiteralPath $ExePath -PathType Leaf))) { return $false }
+    $want = $DllName.Trim().ToLowerInvariant()
+    if (-not $want) { return $false }
+    try {
+        $fs = [System.IO.File]::Open($ExePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $br = New-Object System.IO.BinaryReader($fs)
+            if ($fs.Length -lt 256) { return $false }
+            if ($br.ReadUInt16() -ne 0x5A4D) { return $false }
+            $fs.Position = 0x3C
+            $peOff = [int64]$br.ReadUInt32()
+            if ($peOff -lt 64 -or ($peOff + 264) -gt $fs.Length) { return $false }
+            $fs.Position = $peOff
+            if ($br.ReadUInt32() -ne 0x00004550) { return $false }
+            $null = $br.ReadUInt16()
+            $numSec = $br.ReadUInt16()
+            $fs.Position = $peOff + 20
+            $optSize = $br.ReadUInt16()
+            $fs.Position = $peOff + 24
+            $magic = $br.ReadUInt16()
+            $impDirOff = if ($magic -eq 0x020B) { $peOff + 24 + 120 } elseif ($magic -eq 0x010B) { $peOff + 24 + 104 } else { return $false }
+            $fs.Position = $impDirOff
+            $impRva = $br.ReadUInt32()
+            if ($impRva -eq 0 -or $numSec -eq 0 -or $numSec -gt 96) { return $false }
+            $secTableOff = $peOff + 24 + $optSize
+            $secs = New-Object System.Collections.ArrayList
+            for ($i = 0; $i -lt $numSec; $i++) {
+                $sOff = $secTableOff + ($i * 40)
+                if (($sOff + 40) -gt $fs.Length) { break }
+                $fs.Position = $sOff + 8
+                $vSize = [uint64]$br.ReadUInt32()
+                $vAddr = [uint64]$br.ReadUInt32()
+                $rSize = [uint64]$br.ReadUInt32()
+                $rPtr = [uint64]$br.ReadUInt32()
+                $span = if ($vSize -gt $rSize) { $vSize } else { $rSize }
+                [void]$secs.Add(@{ VA = $vAddr; End = ($vAddr + $span); Raw = $rPtr })
+            }
+            $rvaToOff = {
+                param([uint64]$rva)
+                foreach ($s in $secs) {
+                    if ($rva -ge $s.VA -and $rva -lt $s.End) {
+                        return [int64]($s.Raw + ($rva - $s.VA))
+                    }
+                }
+                return [int64]-1
+            }
+            $descOff = & $rvaToOff ([uint64]$impRva)
+            if ($descOff -lt 0) { return $false }
+            for ($idx = 0; $idx -lt 512; $idx++) {
+                $cur = $descOff + ($idx * 20)
+                if (($cur + 20) -gt $fs.Length) { break }
+                $fs.Position = $cur
+                $null = $br.ReadUInt32()
+                $null = $br.ReadUInt32()
+                $null = $br.ReadUInt32()
+                $nameRva = $br.ReadUInt32()
+                $ft = $br.ReadUInt32()
+                if ($nameRva -eq 0 -and $ft -eq 0) { break }
+                if ($nameRva -eq 0) { continue }
+                $nameOff = & $rvaToOff ([uint64]$nameRva)
+                if ($nameOff -lt 0 -or $nameOff -ge $fs.Length) { continue }
+                $fs.Position = $nameOff
+                $buf = $br.ReadBytes(64)
+                if ($null -eq $buf -or $buf.Length -eq 0) { continue }
+                $z = [Array]::IndexOf($buf, [byte]0)
+                $len = if ($z -ge 0) { $z } else { $buf.Length }
+                if ($len -le 0) { continue }
+                $dllName = [System.Text.Encoding]::ASCII.GetString($buf, 0, $len).ToLowerInvariant()
+                if ($dllName -eq $want) { return $true }
+            }
+            return $false
+        } finally {
+            $fs.Dispose()
+        }
+    } catch {
+        return $false
+    }
+}
+
+function Test-RunnerDirImportsVersionDll([string]$Dir) {
+    if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) { return $false }
+    foreach ($exe in @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)) {
+        if (Test-ExeImportsNamedDll $exe.FullName "version.dll") { return $true }
+    }
+    return $false
+}
+
+function Resolve-OneClickProxyName([string]$Dir) {
+    # Keep Menyoo on dxgi.dll unless a real third-party dxgi.dll is present AND the runner
+    # actually imports version.dll. vodka.exe does not import version.dll, so a false
+    # third-party match would make Menyoo never load.
+    if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) { return "dxgi" }
+    $dxgi = Join-Path $Dir "dxgi.dll"
+    $ver = Join-Path $Dir "version.dll"
+    $dxgiIsMenyoo = (Test-Path -LiteralPath $dxgi -PathType Leaf) -and (Test-IsMenyooProxyDll $dxgi)
+    $dxgiIsThirdParty = (Test-Path -LiteralPath $dxgi -PathType Leaf) -and (-not $dxgiIsMenyoo)
+    if ($dxgiIsMenyoo) { return "dxgi" }
+    if ($dxgiIsThirdParty -and (Test-RunnerDirImportsVersionDll $Dir)) { return "version" }
+    if ((-not $dxgiIsThirdParty) -and (Test-Path -LiteralPath $ver -PathType Leaf) -and (Test-IsMenyooProxyDll $ver) -and (-not (Test-RunnerDirImportsVersionDll $Dir))) {
+        return "dxgi"
+    }
+    return ""
 }
 
 function Find-CompanionDx12EngineDirs([string]$PickedDir) {
@@ -2624,6 +2730,15 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
 
     # Determine target proxy filename (`dxgi.dll`, `version.dll`, or `mods\MenyooDX12.dll`).
     $existingProxyRel = Get-InstalledMenyooProxyRelPath $Dir
+    # Heal a stale Menyoo version.dll left by the earlier 1-click bug: if this runner does not
+    # import version.dll and dxgi.dll is absent or already Menyoo, install/update as dxgi.dll.
+    if ((-not $ProxyName) -and ($existingProxyRel -ieq "version.dll")) {
+        $dxgiNow = Join-Path $Dir "dxgi.dll"
+        $dxgiThirdParty = (Test-Path -LiteralPath $dxgiNow -PathType Leaf) -and (-not (Test-IsMenyooProxyDll $dxgiNow))
+        if ((-not $dxgiThirdParty) -and (-not (Test-RunnerDirImportsVersionDll $Dir))) {
+            $existingProxyRel = "dxgi.dll"
+        }
+    }
     if ($forceLauncherModsMode) {
         $targetProxyRel = if ($existingProxyRel -like "mods\*") { $existingProxyRel } else { "mods\MenyooDX12.dll" }
     } else {
@@ -2732,9 +2847,13 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
             Write-Host "[Upgrade] Removed stale Menyoo self-orig DLL: $origDll" -ForegroundColor Yellow
         }
         # If switching back from a prior Menyoo version.dll or mods\ install, remove ONLY verified Menyoo copies so Menyoo never double-loads.
+        # Also heal a stale Menyoo version.dll left beside a Menyoo/absent dxgi.dll when the runner does not import version.dll.
         if ((Test-Path -LiteralPath $verDll -PathType Leaf) -and (Test-IsMenyooProxyDll $verDll)) {
             Remove-Item -LiteralPath $verDll -Force -ErrorAction SilentlyContinue
             Write-Host "[Switch] Removed previous Menyoo version.dll to avoid double-loading." -ForegroundColor Yellow
+        }
+        if (Test-Path -LiteralPath $verMarker -PathType Leaf) {
+            Remove-Item -LiteralPath $verMarker -Force -ErrorAction SilentlyContinue
         }
         if ((Test-Path -LiteralPath $modsDll -PathType Leaf) -and (Test-IsMenyooProxyDll $modsDll)) {
             Remove-Item -LiteralPath $modsDll -Force -ErrorAction SilentlyContinue
@@ -4524,12 +4643,13 @@ function Invoke-OneClickInstall {
         Write-Host "  Installing Both into: $($t.Dir)" -ForegroundColor Cyan
         $prevProxy = $ProxyName
         try {
-            $dxgi = Join-Path $t.Dir "dxgi.dll"
-            if ((Test-Path -LiteralPath $dxgi -PathType Leaf) -and (Get-Command Get-ThirdPartyDxgiKind -ErrorAction SilentlyContinue)) {
-                $kind = Get-ThirdPartyDxgiKind $dxgi $t.Dir
-                if ($kind -and $kind.Kind -and ($kind.Kind -notmatch '(?i)menyoo')) {
-                    $script:ProxyName = "version"
-                    Write-Host "  [Coexistence] Existing dxgi.dll mod detected -- installing Menyoo as version.dll." -ForegroundColor Yellow
+            $chosenProxy = Resolve-OneClickProxyName $t.Dir
+            if ($chosenProxy) {
+                $script:ProxyName = $chosenProxy
+                if ($chosenProxy -eq "version") {
+                    Write-Host "  [Coexistence] Existing third-party dxgi.dll detected and the runner imports version.dll -- installing Menyoo as version.dll." -ForegroundColor Yellow
+                } elseif ($chosenProxy -eq "dxgi") {
+                    Write-Host "  [Coexistence] Keeping Menyoo on dxgi.dll for this runner." -ForegroundColor DarkGray
                 }
             }
             Install-IntoGameFolder $t.Dir $false "both"
@@ -4592,6 +4712,14 @@ if ($DetectOnly) {
     foreach ($t in $targets) {
         Write-Output ("{0}`t{1}`t{2}" -f $t.Kind, $t.Installed, $t.Dir)
     }
+    exit 0
+}
+
+if ($ProbeOneClickProxy) {
+    if (-not $GameDir) { throw "Pass -GameDir with -ProbeOneClickProxy" }
+    $chosen = Resolve-OneClickProxyName $GameDir
+    if (-not $chosen) { $chosen = "default" }
+    Write-Output $chosen
     exit 0
 }
 

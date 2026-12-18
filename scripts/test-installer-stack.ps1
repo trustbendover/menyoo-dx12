@@ -68,6 +68,43 @@ try {
         throw "DetectOnly did not report the Americas Launcher Vodka folder.`n$stdout"
     }
     Write-Host "OK: launcher detection completed without stack overflow on PowerShell $($PSVersionTable.PSVersion)"
+
+    # Existing Menyoo dxgi.dll must stay on dxgi.dll, even if a stale Menyoo version.dll is present.
+    $runner = Join-Path $tmp "VodkaRunner"
+    New-Item -ItemType Directory -Path $runner -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $runner "vodka.exe") -Value "fake" -Encoding ASCII
+    $markerDll = [System.Text.Encoding]::ASCII.GetBytes("MZ fake MenyooDX12ProxyMarker menyoo_proxy.log")
+    [System.IO.File]::WriteAllBytes((Join-Path $runner "dxgi.dll"), $markerDll)
+    [System.IO.File]::WriteAllBytes((Join-Path $runner "version.dll"), $markerDll)
+    $probeOut = Join-Path $tmp "proxy.out"
+    $probeErr = Join-Path $tmp "proxy.err"
+    $probe = New-Object System.Diagnostics.ProcessStartInfo
+    $probe.FileName = $exe
+    $probe.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$install`" -ProbeOneClickProxy -GameDir `"$runner`""
+    $probe.UseShellExecute = $false
+    $probe.RedirectStandardOutput = $true
+    $probe.RedirectStandardError = $true
+    $probe.CreateNoWindow = $true
+    $probeProc = New-Object System.Diagnostics.Process
+    $probeProc.StartInfo = $probe
+    [void]$probeProc.Start()
+    $probeStdout = $probeProc.StandardOutput.ReadToEndAsync()
+    $probeStderr = $probeProc.StandardError.ReadToEndAsync()
+    if (-not $probeProc.WaitForExit(20000)) {
+        try { $probeProc.Kill() } catch {}
+        throw "ProbeOneClickProxy timed out"
+    }
+    $probeText = (($probeStdout.Result) + "`n" + ($probeStderr.Result)).Trim()
+    if ($probeProc.ExitCode -ne 0) {
+        throw "ProbeOneClickProxy failed:`n$probeText"
+    }
+    if ($probeStdout.Result -notmatch '(?m)^dxgi\s*$') {
+        throw "Existing Menyoo dxgi.dll was not kept on dxgi.dll. Probe output:`n$probeText"
+    }
+    if ($probeStdout.Result -match '(?m)^version\s*$') {
+        throw "Existing Menyoo dxgi.dll was flipped to version.dll.`n$probeText"
+    }
+    Write-Host "OK: existing Menyoo dxgi.dll stays on dxgi.dll"
     exit 0
 } finally {
     if ($prevLocal) { $env:LOCALAPPDATA = $prevLocal }
