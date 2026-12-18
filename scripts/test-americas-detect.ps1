@@ -35,6 +35,12 @@ try {
         }
     }
     Write-Host "OK: Americas Launcher detection found $($targets.Count) target(s)"
+
+    $stackTest = Join-Path $here "test-installer-stack.ps1"
+    if (Test-Path -LiteralPath $stackTest -PathType Leaf) {
+        & $stackTest
+        if ($LASTEXITCODE -ne 0) { throw "installer stack regression test failed" }
+    }
     exit 0
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

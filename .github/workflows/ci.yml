@@ -51,7 +51,7 @@ jobs:
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($f in @('scripts\install.ps1', 'scripts\package-release.ps1', 'scripts\americas-detect.ps1', 'scripts\test-americas-detect.ps1')) {
+          foreach ($f in @('scripts\install.ps1', 'scripts\package-release.ps1', 'scripts\americas-detect.ps1', 'scripts\test-americas-detect.ps1', 'scripts\test-installer-stack.ps1')) {
               $tok = $null; $err = $null
               $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$tok, [ref]$err)
               if ($err -and $err.Count -gt 0) {
@@ -80,6 +80,10 @@ jobs:
       - name: Test Americas Launcher auto-detection
         shell: pwsh
         run: pwsh -NoProfile -File .\scripts\test-americas-detect.ps1
+
+      - name: Test installer launcher detection does not overflow the stack
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-installer-stack.ps1
 
   windows-release-zip:
     name: Windows Ready-to-Install ZIP

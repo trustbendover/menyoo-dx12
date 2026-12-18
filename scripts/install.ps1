@@ -739,6 +739,8 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
         if ($norm.Equals($PickedDir, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($seen.Contains($norm)) { return }
+        # Mark before probing so a nested launcher check cannot re-enter this candidate.
+        [void]$seen.Add($norm)
         if ((-not $IsUpgradeHint) -and (Test-IsDesktopLauncherRoot $norm).IsLauncherRoot) { return }
         $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object {
@@ -755,7 +757,6 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
             }
         }
         if ($dxExes.Count -gt 0) {
-            [void]$seen.Add($norm)
             $shown = @($dxExes | Select-Object -First 3 | ForEach-Object { $_.Name })
             if ($dxExes.Count -gt 3) { $shown += "+$($dxExes.Count - 3) more" }
             [void]$found.Add([PSCustomObject]@{
@@ -2117,6 +2118,54 @@ function Find-NonCargoRuntimeCandidates([string]$CargoDir) {
     return @($found)
 }
 
+function Find-LocalLauncherEngineDirs([string]$Root) {
+    # Local-only scan used by Test-IsDesktopLauncherRoot. Never call Find-CompanionDx12EngineDirs
+    # or Test-IsDesktopLauncherRoot from here -- those two functions used to recurse into each other
+    # and overflow the Windows PowerShell 5.1 call stack.
+    $found = New-Object System.Collections.ArrayList
+    if (-not $Root -or (-not (Test-Path -LiteralPath $Root -PathType Container))) { return @($found) }
+    try { $rootNorm = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\', '/') } catch { return @($found) }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    $tryLocal = {
+        param([string]$CandDir)
+        if (-not $CandDir -or (-not (Test-Path -LiteralPath $CandDir -PathType Container))) { return }
+        try { $norm = (Resolve-Path -LiteralPath $CandDir).Path } catch { return }
+        if (-not $norm.StartsWith("$rootNorm\", [System.StringComparison]::OrdinalIgnoreCase)) { return }
+        if (-not $seen.Add($norm)) { return }
+        $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
+            Where-Object {
+                ($_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)') -and
+                ($_.Name -notmatch '(?i)(launcher|launcher-setup|setup|installer[^\\]*)\.exe$')
+            } |
+            Select-Object -First 6)
+        $dxExes = @($candExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
+        if ($dxExes.Count -eq 0 -and $candExes.Count -gt 0) {
+            if ((Test-Path -LiteralPath (Join-Path $norm "D3D12\D3D12Core.dll") -PathType Leaf) -or
+                (Test-Path -LiteralPath (Join-Path $norm "D3D12Core.dll") -PathType Leaf)) {
+                $dxExes = $candExes
+            }
+        }
+        if ($dxExes.Count -gt 0) {
+            $shown = @($dxExes | Select-Object -First 3 | ForEach-Object { $_.Name })
+            [void]$found.Add([PSCustomObject]@{ Dir = $norm; Exes = $shown })
+        }
+    }
+
+    foreach ($sub in @("bins", "bins\x64", "bin", "bin\x64", "engine", "Binaries\Win64")) {
+        & $tryLocal (Join-Path $rootNorm $sub)
+    }
+    $engines = Join-Path $rootNorm "engines"
+    if (Test-Path -LiteralPath $engines -PathType Container) {
+        foreach ($eng in @(Get-ChildItem -LiteralPath $engines -Directory -ErrorAction SilentlyContinue | Select-Object -First 8)) {
+            & $tryLocal $eng.FullName
+            & $tryLocal (Join-Path $eng.FullName "bin")
+            & $tryLocal (Join-Path $eng.FullName "bins")
+        }
+    }
+    return @($found)
+}
+
 function Test-IsDesktopLauncherRoot([string]$Dir) {
     if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) {
         return [PSCustomObject]@{ IsLauncherRoot = $false; Reasons = @(); HasModsDir = $false; HasEnginesDir = $false; EngineCandidates = @() }
@@ -2148,12 +2197,12 @@ function Test-IsDesktopLauncherRoot([string]$Dir) {
     $directDx12Exes = @($nonWrapExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
 
     # Only scan local engine subfolders inside $norm (engines\*\bin\, bins\, bin\, etc.) when markers or launcher EXEs exist.
+    # Do NOT call Find-CompanionDx12EngineDirs here: that function calls Test-IsDesktopLauncherRoot,
+    # and the mutual recursion overflows Windows PowerShell 5.1.
     $engineCands = @()
     $strongMarkers = ($hasEnginesDir -or $hasInternalDir -or $hasWebView2 -or $hasElectron)
     if ($strongMarkers -or ($launcherExes.Count -gt 0 -and $directDx12Exes.Count -eq 0 -and (-not $hasDirectAgility))) {
-        $allComp = @(Find-CompanionDx12EngineDirs $norm)
-        $localComp = @($allComp | Where-Object { $_.Dir.StartsWith("$norm\", [System.StringComparison]::OrdinalIgnoreCase) })
-        $engineCands = if ($localComp.Count -gt 0) { $localComp } else { $allComp }
+        $engineCands = @(Find-LocalLauncherEngineDirs $norm)
     }
 
     $isLauncherRoot = $false
