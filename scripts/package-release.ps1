@@ -300,6 +300,7 @@ echo.
 pause
 "@ | Set-Content -LiteralPath "$stage\Uninstall-Menyoo.cmd" -Encoding ASCII
 Copy-Item "$RepoRoot\scripts\install.ps1"              "$stage\scripts\install.ps1" -Force
+Copy-Item "$RepoRoot\scripts\americas-detect.ps1"      "$stage\scripts\americas-detect.ps1" -Force
 if (Test-Path -LiteralPath "$RepoRoot\scripts\deploy-relay-ubuntu.sh" -PathType Leaf) {
     Copy-Item -LiteralPath "$RepoRoot\scripts\deploy-relay-ubuntu.sh" -Destination "$stage\scripts\deploy-relay-ubuntu.sh" -Force
 }
@@ -594,7 +595,9 @@ MENYOO DX12 ($Version) - All-In-One Quick Start (No Rust Needed!)
 
 EASIEST WAY (Automatic 3-Mode Installer):
 1. Unzip this entire folder anywhere on your PC.
-2. Double-click Install-Menyoo.cmd and pick your mode:
+2. Double-click Install-Menyoo.cmd and press Enter for 1-click Install / Update.
+   Americas Launcher, Vodka, and Darner folders are detected automatically.
+   Advanced mode still lets you pick Trainer / Co-Op / Both:
      [1] Menyoo DX12 Trainer   (Solo mod menu)
      [2] Menyoo Online Co-Op   (Pure 1:1 Shared World Co-Op)
      [3] Both                  (Trainer + Online Co-Op)

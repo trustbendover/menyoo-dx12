@@ -6010,6 +6010,9 @@
     "Traffic & Crowds": "Trafic & Foule",
     "Normal keeps synced streets; Empty clears ambient traffic & crowds in Free Roam.": "Normal garde les rues synchronisées ; Vide efface trafic et foule en Libre.",
     "Free Cam / Spooner Hotkey": "Touche Caméra Libre / Spooner",
-    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Touche globale pour Spooner / Caméra Libre (F9 par défaut ; Retour = Aucune)."
+    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Touche globale pour Spooner / Caméra Libre (F9 par défaut ; Retour = Aucune).",
+    "Sync Host Save on Join": "Sync. sauvegarde hote a la connexion",
+    "Downloads the Host story save. Your saves restore when you leave.": "Telecharge la sauvegarde histoire de l'hote. Vos sauvegardes sont restaurees a la sortie.",
+    "Save Sync Status": "Etat de sync. de sauvegarde"
   }
 }

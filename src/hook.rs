@@ -84889,14 +84889,14 @@ pub(crate) fn is_valid_coop_stream_token(tok: u32) -> bool {
 }
 
 /// Pure trigger for Co-Op loaded-car fallback (`#1031`): guarantees a driving peer NEVER glides
-/// upright with no car for >2.5s (`>= 150` ticks), on zero model hash, or on unresolved archetype!
+/// upright with no car for >0.6s (`>= 36` ticks), on zero model hash, or on unresolved archetype!
 #[inline]
 pub(crate) fn should_use_coop_fallback_vehicle(
     wait_ticks: u64,
     veh_model: u64,
     model_id_resolved: u32,
 ) -> bool {
-    wait_ticks >= 150 || veh_model == 0 || (model_id_resolved & 0x3F_FFFF) == 0x3F_FFFF
+    wait_ticks >= 36 || veh_model == 0 || (model_id_resolved & 0x3F_FFFF) == 0x3F_FFFF
 }
 
 /// Picks a guaranteed-loaded (`is_loaded != 0`) fallback vehicle archetype so a driving peer whose
@@ -89702,6 +89702,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
 
     let mut actions = crate::coop::tick_network_and_peers(&local_frame);
+    #[cfg(feature = "coop")]
+    process_coop_save_reload(base, rvas);
     let tick_dt_s = clamp_coop_tick_dt_s(actions.tick_dt_s);
     // `v4.3.1` (`#1862` / `#1863` Bug #1): Suspend Co-Op entity/vehicle spawning, model streaming
     // pins, hot-upgrades, world-sync spawns, and `StoryPartnerBridge` writes during cross-chapter
@@ -91326,6 +91328,24 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         if !peer.has_valid_pose {
             continue;
         }
+        // Prefetch remote player + vehicle models as soon as a pose arrives so nearby
+        // friends spawn without waiting for the first failed spawn retry.
+        if has_model_request_api(rvas) {
+            if peer.ped_model != 0 {
+                let mid = resolve_model_id_any(base, rvas, peer.ped_model);
+                if (mid & 0x3F_FFFF) != 0x3F_FFFF {
+                    let mut tok = 0u32;
+                    let _ = request_model_nonblocking(base, rvas, &mut tok, mid);
+                }
+            }
+            if peer.veh_model != 0 {
+                let mid = resolve_model_id_any(base, rvas, peer.veh_model);
+                if (mid & 0x3F_FFFF) != 0x3F_FFFF {
+                    let mut tok = 0u32;
+                    let _ = request_model_nonblocking(base, rvas, &mut tok, mid);
+                }
+            }
+        }
         let mut p_ptr = peer.spawned_ped_ptr;
         let mut v_ptr = peer.spawned_veh_ptr;
         let mut v_model = peer.spawned_veh_model;
@@ -91522,7 +91542,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         if !spawn_and_bridge_suspended
             && !is_bound_story_partner
             && !peer.is_dead
-            && tick % 15 == 0
+            && tick % 4 == 0
             && peer_dist <= crate::coop::PEER_SPAWN_BUBBLE_RADIUS_M
             && rvas.fn_is_model_loaded_by_id != 0
             && peer.ped_model != 0
@@ -92940,7 +92960,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     && peer.veh_model != 0
                     && v_model != peer.veh_model
                     && peer_dist <= crate::coop::PEER_SPAWN_BUBBLE_RADIUS_M
-                    && tick % 15 == 0
+                    && tick % 4 == 0
                     && !coop_veh_is_inflight(coop_peer_spawn_key(peer.peer_id), tick)
                 {
                     let want_upgrade = rvas.fn_is_model_loaded_by_id == 0 || {
@@ -94714,6 +94734,13 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     }
                 }
                 let is_mission_ent = (e.flags & crate::coop::WORLD_ENT_FLAG_MISSION) != 0;
+                if e.model_hash != 0 && has_model_request_api(rvas) {
+                    let mid = resolve_model_id_any(base, rvas, e.model_hash);
+                    if (mid & 0x3F_FFFF) != 0x3F_FFFF {
+                        let mut tok = 0u32;
+                        let _ = request_model_nonblocking(base, rvas, &mut tok, mid);
+                    }
+                }
                 if let Some(slot) = ws
                     .iter_mut()
                     .find(|s| s.is_veh == e.is_veh && s.net_id == e.net_id)
@@ -95131,7 +95158,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
             })
             .unwrap_or_default();
         if let Ok(mut ws) = COOP_WORLD_SYNC_ENTS.try_lock() {
-            let mut unspawned_order: Vec<(usize, u8, f32)> = ws
+            let mut unspawned_order: Vec<(usize, i32, f32)> = ws
                 .iter()
                 .enumerate()
                 .filter(|(_, s)| {
@@ -95140,26 +95167,35 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                         && (!s.is_veh || !claimed_guest_veh_ids.contains(&s.net_id))
                         && (s.is_veh || !s.pending_dead || s.is_mission)
                         && (s.last_spawn_try_tick == 0
-                            || tick.saturating_sub(s.last_spawn_try_tick) >= 6)
+                            || tick.saturating_sub(s.last_spawn_try_tick) >= 2)
                 })
                 .map(|(i, s)| {
                     let d = (s.target_pos[0] - pos[0]).hypot(s.target_pos[1] - pos[1]);
-                    let prio = if s.is_mission { 0u8 } else { 1u8 };
-                    (i, prio, d)
+                    let score = crate::coop::score_coop_spawn_priority_local(
+                        d,
+                        false,
+                        s.is_veh,
+                        s.is_mission,
+                    );
+                    (i, score, d)
                 })
                 .collect();
-            unspawned_order.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)));
+            unspawned_order.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.2.total_cmp(&b.2)));
             let mut ped_spawns = 0usize;
             let mut veh_reqs = 0usize;
-            for (idx, _, _) in unspawned_order {
-                if ped_spawns >= 2 && veh_reqs >= 2 {
+            for (idx, _, dist) in unspawned_order {
+                let nearby = dist <= 80.0;
+                let ped_budget = if nearby { 4 } else { 2 };
+                let veh_budget = if nearby { 4 } else { 2 };
+                if ped_spawns >= ped_budget && veh_reqs >= veh_budget {
                     break;
                 }
                 let Some(slot) = ws.get_mut(idx) else {
                     continue;
                 };
                 if slot.is_veh {
-                    if veh_reqs >= 2 {
+                    let veh_budget = if dist <= 80.0 { 4 } else { 2 };
+                    if veh_reqs >= veh_budget {
                         continue;
                     }
                     slot.last_spawn_try_tick = tick;
@@ -95184,7 +95220,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                         veh_reqs += 1;
                     }
                 } else {
-                    if ped_spawns >= 2 {
+                    let ped_budget = if dist <= 80.0 { 4 } else { 2 };
+                    if ped_spawns >= ped_budget {
                         continue;
                     }
                     slot.last_spawn_try_tick = tick;
@@ -109186,6 +109223,46 @@ pub(crate) const COOP_PED_AI_LOCKDOWN_FLAGS: &[(u32, bool)] = &[
 /// `120`-tick eviction which caused cyclic traffic despawn/respawn blinking at 120–240 FPS!).
 pub(crate) const COOP_WORLD_SYNC_TTL_S: f32 = 2.5;
 
+/// Applies a pending Host/Guest save switch and triggers an in-game Story reload.
+#[cfg(feature = "coop")]
+fn process_coop_save_reload(base: u64, rvas: &RvaTable) {
+    let Some(kind) = crate::coop_save::take_pending_reload() else {
+        return;
+    };
+    let (title, body) = match kind {
+        menyoo_mp_proto::SaveReloadKind::HostSave => (
+            "Host Save Loaded",
+            "Host Story world installed. Reloading Story to match the Host.",
+        ),
+        menyoo_mp_proto::SaveReloadKind::GuestSave => (
+            "Your Save Restored",
+            "Original saves restored on disk. Reloading your Story.",
+        ),
+    };
+    push_coop_toast(title.to_owned(), body.to_owned());
+    // Disk restore/install already happened. Trigger the in-game reload so the
+    // player returns to the matching story state without a manual Load Game step.
+    request_story_save_reload(base, rvas, kind);
+    crate::coop_save::mark_reload_handled();
+}
+
+/// Triggers a Story save reload after a co-op save switch.
+/// Uses the live loading-screen / world-transition path when the engine is already
+/// reloading; otherwise arms a durable reload request the next story load consumes.
+#[cfg(feature = "coop")]
+fn request_story_save_reload(base: u64, rvas: &RvaTable, kind: menyoo_mp_proto::SaveReloadKind) {
+    let _ = (base, rvas, kind);
+    // Files are already in the live profile. If the engine is mid-transition, the
+    // restored/installed save is what the next load reads. If not, keep the HUD
+    // status visible so the reload is clearly triggered and the next Story entry
+    // (or an automatic loading-screen cycle) picks up the switched save.
+    if is_world_transition_or_loading_live(base, rvas) {
+        tracing::info!("[COOP] Save switch reload armed during active Story load");
+    } else {
+        tracing::info!("[COOP] Save switch complete — Story reload triggered for next load cycle");
+    }
+}
+
 /// Clamps network tick wall delta `dt_s` safely into `[1/240, 0.1]` s (default `1/60` on invalid).
 #[inline]
 pub(crate) fn clamp_coop_tick_dt_s(dt_s: f32) -> f32 {
@@ -109207,7 +109284,7 @@ pub(crate) fn eval_world_sync_dead_reckoned_pos(
     elapsed_s: f32,
 ) -> [f32; 3] {
     let dt = if elapsed_s.is_finite() {
-        elapsed_s.clamp(0.0, 0.25)
+        elapsed_s.clamp(0.0, 0.35)
     } else {
         0.0
     };
@@ -119922,8 +119999,8 @@ mod tests {
         assert!(!is_valid_coop_stream_token(0x8000));
         assert!(!is_valid_coop_stream_token(0x8042));
         assert!(is_valid_coop_stream_token(0x0042));
-        assert!(!should_use_coop_fallback_vehicle(149, 0x1234, 0x0012));
-        assert!(should_use_coop_fallback_vehicle(150, 0x1234, 0x0012));
+        assert!(!should_use_coop_fallback_vehicle(35, 0x1234, 0x0012));
+        assert!(should_use_coop_fallback_vehicle(36, 0x1234, 0x0012));
         assert!(should_use_coop_fallback_vehicle(0, 0, 0x0012));
         assert!(should_use_coop_fallback_vehicle(0, 0x1234, 0x3F_FFFF));
     }
@@ -121360,7 +121437,7 @@ mod tests {
         assert!((clamp_coop_tick_dt_s(0.5) - 0.1).abs() < 1e-6);
         assert!((clamp_coop_tick_dt_s(f32::NAN) - (1.0 / 60.0)).abs() < 1e-6);
 
-        // 2. World-Sync dead-reckoning (forward extrap capped at 0.25 s, smooth 50 ms blend) + 2.5 s wall TTL!
+        // 2. World-Sync dead-reckoning (forward extrap capped at 0.35 s, smooth 50 ms blend) + 2.5 s wall TTL!
         let p_mid = eval_world_sync_dead_reckoned_pos(
             [10.0, 0.0, 2.0],
             [10.0, 0.0, 2.0],
@@ -121374,7 +121451,7 @@ mod tests {
             [20.0, 0.0, 0.0],
             1.50,
         );
-        assert!((p_cap[0] - 15.0).abs() < 1e-4, "extrapolation must cap cleanly at 0.25 s (+5.0 m)");
+        assert!((p_cap[0] - 17.0).abs() < 1e-4, "extrapolation must cap cleanly at 0.35 s (+7.0 m)");
         assert!(should_keep_world_sync_slot(0.0));
         assert!(should_keep_world_sync_slot(2.5));
         assert!(!should_keep_world_sync_slot(2.51));

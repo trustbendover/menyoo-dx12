@@ -2,8 +2,16 @@
 
 ## 1. Quick Install (Recommended)
 
-1. Download **`Menyoo-DX12-v4.3.1-Windows-x64.zip`** from [Releases](https://github.com/joeplenty/menyoo-dx12/releases/latest) (NOT GitHub's "Code -> Download ZIP" — no Rust or `Cargo.toml` needed) and extract it.
-2. Double-click **`Install-Menyoo.cmd`** and pick your install mode:
+1. Download **`Menyoo-DX12-v4.3.1-Windows-x64.zip`** from this fork's GitHub Actions artifact **Menyoo-DX12-Windows-x64** (or a Release ZIP). Do **not** use GitHub's "Code -> Download ZIP". Extract the archive.
+2. Double-click **`Install-Menyoo.cmd`** and press **Enter** for **`[1] Install / Update`**. The installer auto-detects Americas Launcher (`%LOCALAPPDATA%\AmericasLauncher`), Vodka (`sources\vodka\target\release`), Darner, and other DirectX 12 runners. You do not need to copy files by hand.
+3. If Windows asks, allow the optional Defender exclusion for the install folder and `%LOCALAPPDATA%\AmericasLauncher`, plus the Co-Op UDP firewall rule.
+4. Launch the game and press **`F7`**.
+
+To remove Menyoo, double-click **`Install-Menyoo.cmd`** and pick **`[2] Uninstall / Restore`**.
+
+### Advanced install (optional)
+
+If you need Trainer-only, Co-Op-only, or a custom folder, pick **`[3] Advanced installer`**:
    - **`[1]` Menyoo DX12 Trainer** — Clean solo mod menu (zero Co-Op UI or networking).
    - **`[2]` Menyoo Online Co-Op** — Pure 1:1 Shared World Co-Op (zero trainer cheats).
    - **`[3]` Both** — Full Menyoo DX12 Trainer + Menyoo Online Co-Op together.

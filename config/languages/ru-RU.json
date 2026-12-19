@@ -6010,6 +6010,9 @@
     "Traffic & Crowds": "Трафик и пешеходы",
     "Normal keeps synced streets; Empty clears ambient traffic & crowds in Free Roam.": "Обычный синхронизирует улицы; Пусто убирает трафик и толпу в свободном режиме.",
     "Free Cam / Spooner Hotkey": "Клавиша Камеры / Spooner",
-    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Общая клавиша для Spooner / Камеры (F9 по умолч.; Backspace или Нет — выкл.)."
+    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Общая клавиша для Spooner / Камеры (F9 по умолч.; Backspace или Нет — выкл.).",
+    "Sync Host Save on Join": "Синхронизировать сейв хоста при входе",
+    "Downloads the Host story save. Your saves restore when you leave.": "Скачивает сюжетный сейв хоста. Ваши сейвы вернутся при выходе.",
+    "Save Sync Status": "Статус синхронизации сейва"
   }
 }

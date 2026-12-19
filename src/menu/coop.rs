@@ -588,6 +588,13 @@ impl MenyooState {
                     "Normal keeps synced streets; Empty clears ambient traffic & crowds in Free Roam.",
                     true,
                 ));
+                items.push(MenuItem::toggle(
+                    "Sync Host Save on Join",
+                    self.cfg.coop_save_sync,
+                    Action::CoopToggleSaveSync,
+                    "Downloads the Host story save. Your saves restore when you leave.",
+                    true,
+                ));
                 items.push(MenuItem::sep("---Extras & Network---"));
                 items.push(MenuItem::submenu(
                     "HUD & Chat",
@@ -785,6 +792,22 @@ impl MenyooState {
                     "Automatically warps you beside the Host when joining their session.",
                     true,
                 ));
+                items.push(MenuItem::toggle(
+                    "Sync Host Save on Join",
+                    self.cfg.coop_save_sync,
+                    Action::CoopToggleSaveSync,
+                    "Downloads the Host story save. Your saves restore when you leave.",
+                    true,
+                ));
+                let save_status = crate::coop_save::save_sync_status();
+                if !save_status.is_empty() {
+                    items.push(MenuItem::tag(
+                        "Save Sync Status",
+                        truncate_menu_label(&save_status, 36),
+                        &save_status,
+                        true,
+                    ));
+                }
                 let veh_cap_lbl = if self.cfg.coop_veh_sync_cap == 0 {
                     "0 (Off)".to_owned()
                 } else {
@@ -2302,6 +2325,11 @@ impl MenyooState {
             Action::CoopToggleAutoTpHost => {
                 self.cfg.coop_auto_tp_host = !self.cfg.coop_auto_tp_host;
                 crate::coop::set_auto_tp_host(self.cfg.coop_auto_tp_host);
+                let _ = self.cfg.save(&self.stuff_dir);
+            }
+            Action::CoopToggleSaveSync => {
+                self.cfg.coop_save_sync = !self.cfg.coop_save_sync;
+                crate::coop_save::set_save_sync_enabled(self.cfg.coop_save_sync);
                 let _ = self.cfg.save(&self.stuff_dir);
             }
             Action::CoopToggleAcceptSummons => {

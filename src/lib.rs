@@ -20,6 +20,8 @@
 pub mod config;
 #[cfg(feature = "coop")]
 pub mod coop;
+#[cfg(feature = "coop")]
+pub mod coop_save;
 #[cfg(not(feature = "coop"))]
 #[path = "coop_stub.rs"]
 pub mod coop;
@@ -1140,6 +1142,8 @@ pub fn enable_proxy_mode(stuff_dir: Option<std::path::PathBuf>) -> bool {
     if let Some(dir) = stuff_dir {
         config::set_default_stuff_dir(dir);
     }
+    #[cfg(feature = "coop")]
+    crate::coop_save::recover_on_startup();
     if let Ok(v) = std::env::var("MENYOO_DX12") {
         let t = v.trim();
         if t == "0" || t.eq_ignore_ascii_case("false") || t.eq_ignore_ascii_case("no") {
@@ -2227,6 +2231,8 @@ static RUNTIME: OnceLock<Mutex<Runtime>> = OnceLock::new();
 fn runtime() -> &'static Mutex<Runtime> {
     RUNTIME.get_or_init(|| {
         let mut state = MenyooState::new();
+        #[cfg(feature = "coop")]
+        crate::coop_save::recover_on_startup();
         let ctrl_on = env_controller_support_override().unwrap_or(state.cfg.controller_support);
         config::set_controller_support_enabled(ctrl_on);
         config::set_controller_passthrough_while_open(state.cfg.controller_passthrough_while_open);

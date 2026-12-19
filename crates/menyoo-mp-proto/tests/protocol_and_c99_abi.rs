@@ -712,6 +712,7 @@ fn c99_header_constants_and_struct_sizes_match_rust_abi() {
         "#define MYCP_PKT_STORY_SYNC     7u",
         "#define MYCP_PKT_PARTY_SYNC     8u",
         "#define MYCP_PKT_CHAT           9u",
+        "#define MYCP_PKT_SAVE_SYNC      11u",
         "MENYOO_STATIC_ASSERT(sizeof(mycp_state_wire_t) == MYCP_STATE_PACKET_SIZE",
         "MENYOO_STATIC_ASSERT(sizeof(myrl_wire_addr_t) == MYRL_WIRE_ADDR_SIZE",
         "MENYOO_STATIC_ASSERT(sizeof(myrl_peer_endpoint_t) == MYRL_PEER_ENDPOINT_SIZE",
@@ -815,21 +816,21 @@ fn adaptive_jitter_estimator_and_high_latency_spring_convergence() {
     let d_lan = est.record_rtt(8.0);
     assert!((d_lan - 60.0).abs() < 0.01, "expected 60ms floor, got {d_lan}");
 
-    // High-latency 180..240 ms jittery WAN link adapts cleanly via `1.5*tx_ms + 2.5*jitter` in [60, 180] ms.
+    // High-latency 180..240 ms jittery WAN link adapts cleanly via `1.5*tx_ms + 2.5*jitter` in [60, 220] ms.
     let mut est_wan = AdaptiveJitterEstimator::new();
     for &s in &[160.0f32, 220.0, 175.0, 245.0, 190.0, 235.0, 185.0, 240.0] {
         est_wan.record_rtt(s);
     }
     let d_wan = est_wan.interp_delay_ms();
-    let expected = (est_wan.tx_interval_ms() * 1.5 + est_wan.jitter_ms() * 2.5).clamp(60.0, 180.0);
+    let expected = (est_wan.tx_interval_ms() * 1.5 + est_wan.jitter_ms() * 2.5).clamp(60.0, 220.0);
     assert!((d_wan - expected).abs() < 0.05);
     assert!(
-        (60.0..=180.0).contains(&d_wan),
-        "WAN delay should adapt into 60..=180ms without double-counting 0.5*RTT, got {d_wan}"
+        (60.0..=220.0).contains(&d_wan),
+        "WAN delay should adapt into 60..=220ms without double-counting 0.5*RTT, got {d_wan}"
     );
     assert!(est_wan.jitter_ms() > 5.0);
 
-    // Bounded damped velocity extrapolation <= 180 ms.
+    // Bounded damped velocity extrapolation <= 220 ms.
     let mut jb = SnapshotJitterBuffer::<8>::with_tuning(
         est_wan.interp_delay_u32(),
         DEFAULT_HIGH_LATENCY_MAX_EXTRAP_MS,
@@ -1878,15 +1879,15 @@ fn wave10_reverse_vs_brake_deadband_jitter_non_double_count_and_distance_tiers()
     for _ in 0..40 {
         est_steady.record_arrival_delta(80.0);
     }
-    assert!(est_steady.interp_delay_ms() > 120.0 && est_steady.interp_delay_ms() <= 180.0);
+    assert!(est_steady.interp_delay_ms() > 120.0 && est_steady.interp_delay_ms() <= 220.0);
 
-    // 4. Distance-tiered TX intervals: <35m -> 40Hz (25ms), 35-150m -> 30Hz (33ms), 150-260m -> 15Hz (66ms), >260m -> 4Hz (250ms).
+    // 4. Distance-tiered TX intervals: <35m -> 40Hz (25ms), 35-150m -> 30Hz (33ms), 150-260m -> 20Hz (50ms), >260m -> 8Hz (125ms).
     assert_eq!(distance_tiered_tx_interval_ms(12.0), 25);
     assert_eq!(distance_tiered_tx_interval_ms(34.9), 25);
     assert_eq!(distance_tiered_tx_interval_ms(35.0), 33);
     assert_eq!(distance_tiered_tx_interval_ms(149.0), 33);
-    assert_eq!(distance_tiered_tx_interval_ms(200.0), 66);
-    assert_eq!(distance_tiered_tx_interval_ms(400.0), 250);
+    assert_eq!(distance_tiered_tx_interval_ms(200.0), 50);
+    assert_eq!(distance_tiered_tx_interval_ms(400.0), 125);
     assert_eq!(distance_tiered_tx_interval_ms(f32::NAN), 33);
 
     // 5. C99 header Wave 10 parity symbols present.

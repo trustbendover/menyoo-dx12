@@ -29,12 +29,21 @@ param(
     [switch]$SkipBuild,
     [switch]$LaunchPreview,
     [switch]$AllowCoopFirewall,
-    [switch]$RemoveCoopFirewall
+    [switch]$RemoveCoopFirewall,
+    [switch]$OneClick,
+    [switch]$OneClickUninstall,
+    [switch]$DetectOnly,
+    [switch]$ProbeOneClickProxy,
+    [switch]$AllowDefenderExclusion
 )
 
 $ErrorActionPreference = 'Stop'
 $SCRIPT_VERSION = "v4.3.1"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
+$AmericasDetectScript = Join-Path $PSScriptRoot "americas-detect.ps1"
+if (Test-Path -LiteralPath $AmericasDetectScript -PathType Leaf) {
+    . $AmericasDetectScript
+}
 
 function Copy-TreeLiteral([string]$SrcDir, [string]$DstDir) {
     if (-not $SrcDir -or (-not (Test-Path -LiteralPath $SrcDir -PathType Container))) { return }
@@ -720,6 +729,111 @@ function Test-ExeImportsDx12([string]$ExePath) {
     }
 }
 
+function Test-ExeImportsNamedDll([string]$ExePath, [string]$DllName) {
+    if (-not $ExePath -or -not $DllName -or (-not (Test-Path -LiteralPath $ExePath -PathType Leaf))) { return $false }
+    $want = $DllName.Trim().ToLowerInvariant()
+    if (-not $want) { return $false }
+    try {
+        $fs = [System.IO.File]::Open($ExePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $br = New-Object System.IO.BinaryReader($fs)
+            if ($fs.Length -lt 256) { return $false }
+            if ($br.ReadUInt16() -ne 0x5A4D) { return $false }
+            $fs.Position = 0x3C
+            $peOff = [int64]$br.ReadUInt32()
+            if ($peOff -lt 64 -or ($peOff + 264) -gt $fs.Length) { return $false }
+            $fs.Position = $peOff
+            if ($br.ReadUInt32() -ne 0x00004550) { return $false }
+            $null = $br.ReadUInt16()
+            $numSec = $br.ReadUInt16()
+            $fs.Position = $peOff + 20
+            $optSize = $br.ReadUInt16()
+            $fs.Position = $peOff + 24
+            $magic = $br.ReadUInt16()
+            $impDirOff = if ($magic -eq 0x020B) { $peOff + 24 + 120 } elseif ($magic -eq 0x010B) { $peOff + 24 + 104 } else { return $false }
+            $fs.Position = $impDirOff
+            $impRva = $br.ReadUInt32()
+            if ($impRva -eq 0 -or $numSec -eq 0 -or $numSec -gt 96) { return $false }
+            $secTableOff = $peOff + 24 + $optSize
+            $secs = New-Object System.Collections.ArrayList
+            for ($i = 0; $i -lt $numSec; $i++) {
+                $sOff = $secTableOff + ($i * 40)
+                if (($sOff + 40) -gt $fs.Length) { break }
+                $fs.Position = $sOff + 8
+                $vSize = [uint64]$br.ReadUInt32()
+                $vAddr = [uint64]$br.ReadUInt32()
+                $rSize = [uint64]$br.ReadUInt32()
+                $rPtr = [uint64]$br.ReadUInt32()
+                $span = if ($vSize -gt $rSize) { $vSize } else { $rSize }
+                [void]$secs.Add(@{ VA = $vAddr; End = ($vAddr + $span); Raw = $rPtr })
+            }
+            $rvaToOff = {
+                param([uint64]$rva)
+                foreach ($s in $secs) {
+                    if ($rva -ge $s.VA -and $rva -lt $s.End) {
+                        return [int64]($s.Raw + ($rva - $s.VA))
+                    }
+                }
+                return [int64]-1
+            }
+            $descOff = & $rvaToOff ([uint64]$impRva)
+            if ($descOff -lt 0) { return $false }
+            for ($idx = 0; $idx -lt 512; $idx++) {
+                $cur = $descOff + ($idx * 20)
+                if (($cur + 20) -gt $fs.Length) { break }
+                $fs.Position = $cur
+                $null = $br.ReadUInt32()
+                $null = $br.ReadUInt32()
+                $null = $br.ReadUInt32()
+                $nameRva = $br.ReadUInt32()
+                $ft = $br.ReadUInt32()
+                if ($nameRva -eq 0 -and $ft -eq 0) { break }
+                if ($nameRva -eq 0) { continue }
+                $nameOff = & $rvaToOff ([uint64]$nameRva)
+                if ($nameOff -lt 0 -or $nameOff -ge $fs.Length) { continue }
+                $fs.Position = $nameOff
+                $buf = $br.ReadBytes(64)
+                if ($null -eq $buf -or $buf.Length -eq 0) { continue }
+                $z = [Array]::IndexOf($buf, [byte]0)
+                $len = if ($z -ge 0) { $z } else { $buf.Length }
+                if ($len -le 0) { continue }
+                $dllName = [System.Text.Encoding]::ASCII.GetString($buf, 0, $len).ToLowerInvariant()
+                if ($dllName -eq $want) { return $true }
+            }
+            return $false
+        } finally {
+            $fs.Dispose()
+        }
+    } catch {
+        return $false
+    }
+}
+
+function Test-RunnerDirImportsVersionDll([string]$Dir) {
+    if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) { return $false }
+    foreach ($exe in @(Get-ChildItem -LiteralPath $Dir -Filter "*.exe" -File -ErrorAction SilentlyContinue)) {
+        if (Test-ExeImportsNamedDll $exe.FullName "version.dll") { return $true }
+    }
+    return $false
+}
+
+function Resolve-OneClickProxyName([string]$Dir) {
+    # Keep Menyoo on dxgi.dll unless a real third-party dxgi.dll is present AND the runner
+    # actually imports version.dll. vodka.exe does not import version.dll, so a false
+    # third-party match would make Menyoo never load.
+    if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) { return "dxgi" }
+    $dxgi = Join-Path $Dir "dxgi.dll"
+    $ver = Join-Path $Dir "version.dll"
+    $dxgiIsMenyoo = (Test-Path -LiteralPath $dxgi -PathType Leaf) -and (Test-IsMenyooProxyDll $dxgi)
+    $dxgiIsThirdParty = (Test-Path -LiteralPath $dxgi -PathType Leaf) -and (-not $dxgiIsMenyoo)
+    if ($dxgiIsMenyoo) { return "dxgi" }
+    if ($dxgiIsThirdParty -and (Test-RunnerDirImportsVersionDll $Dir)) { return "version" }
+    if ((-not $dxgiIsThirdParty) -and (Test-Path -LiteralPath $ver -PathType Leaf) -and (Test-IsMenyooProxyDll $ver) -and (-not (Test-RunnerDirImportsVersionDll $Dir))) {
+        return "dxgi"
+    }
+    return ""
+}
+
 function Find-CompanionDx12EngineDirs([string]$PickedDir) {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $found = New-Object System.Collections.ArrayList
@@ -731,6 +845,8 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
         if ($norm.Equals($PickedDir, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($norm.Equals($RepoRoot, [System.StringComparison]::OrdinalIgnoreCase)) { return }
         if ($seen.Contains($norm)) { return }
+        # Mark before probing so a nested launcher check cannot re-enter this candidate.
+        [void]$seen.Add($norm)
         if ((-not $IsUpgradeHint) -and (Test-IsDesktopLauncherRoot $norm).IsLauncherRoot) { return }
         $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
             Where-Object {
@@ -747,7 +863,6 @@ function Find-CompanionDx12EngineDirs([string]$PickedDir) {
             }
         }
         if ($dxExes.Count -gt 0) {
-            [void]$seen.Add($norm)
             $shown = @($dxExes | Select-Object -First 3 | ForEach-Object { $_.Name })
             if ($dxExes.Count -gt 3) { $shown += "+$($dxExes.Count - 3) more" }
             [void]$found.Add([PSCustomObject]@{
@@ -2040,6 +2155,12 @@ function Test-HasRpfFiles([string]$TargetDir) {
 function Test-IsCargoBuildDir([string]$Dir) {
     if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) { return $false }
     $norm = $Dir.TrimEnd('\', '/')
+    # Americas Launcher runs Vodka from sources\vodka\target\release -- that folder is the live runner.
+    if ((Get-Command Test-AmericasLauncherRunnerDir -ErrorAction SilentlyContinue) -and (Test-AmericasLauncherRunnerDir $norm)) {
+        $hasRunnerExe = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '(?i)^(vodka|darner|larp|gimzzy|victory).*\.exe$' }).Count -gt 0
+        if ($hasRunnerExe) { return $false }
+    }
     $isSourcesTarget = ($norm -match '(?i)\\sources\\[^\\]+\\target\\(release|debug|diagfast|diag|x86_64-pc-windows-[^\\]+\\(release|debug))$')
     if ($isSourcesTarget) { return $true }
     $isTargetProfile = ($norm -match '(?i)\\target\\(release|debug|diagfast|diag|x86_64-pc-windows-[^\\]+\\(release|debug))$')
@@ -2103,6 +2224,54 @@ function Find-NonCargoRuntimeCandidates([string]$CargoDir) {
     return @($found)
 }
 
+function Find-LocalLauncherEngineDirs([string]$Root) {
+    # Local-only scan used by Test-IsDesktopLauncherRoot. Never call Find-CompanionDx12EngineDirs
+    # or Test-IsDesktopLauncherRoot from here -- those two functions used to recurse into each other
+    # and overflow the Windows PowerShell 5.1 call stack.
+    $found = New-Object System.Collections.ArrayList
+    if (-not $Root -or (-not (Test-Path -LiteralPath $Root -PathType Container))) { return @($found) }
+    try { $rootNorm = (Resolve-Path -LiteralPath $Root).Path.TrimEnd('\', '/') } catch { return @($found) }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+
+    $tryLocal = {
+        param([string]$CandDir)
+        if (-not $CandDir -or (-not (Test-Path -LiteralPath $CandDir -PathType Container))) { return }
+        try { $norm = (Resolve-Path -LiteralPath $CandDir).Path } catch { return }
+        if (-not $norm.StartsWith("$rootNorm\", [System.StringComparison]::OrdinalIgnoreCase)) { return }
+        if (-not $seen.Add($norm)) { return }
+        $candExes = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
+            Where-Object {
+                ($_.Name -notmatch '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper)') -and
+                ($_.Name -notmatch '(?i)(launcher|launcher-setup|setup|installer[^\\]*)\.exe$')
+            } |
+            Select-Object -First 6)
+        $dxExes = @($candExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
+        if ($dxExes.Count -eq 0 -and $candExes.Count -gt 0) {
+            if ((Test-Path -LiteralPath (Join-Path $norm "D3D12\D3D12Core.dll") -PathType Leaf) -or
+                (Test-Path -LiteralPath (Join-Path $norm "D3D12Core.dll") -PathType Leaf)) {
+                $dxExes = $candExes
+            }
+        }
+        if ($dxExes.Count -gt 0) {
+            $shown = @($dxExes | Select-Object -First 3 | ForEach-Object { $_.Name })
+            [void]$found.Add([PSCustomObject]@{ Dir = $norm; Exes = $shown })
+        }
+    }
+
+    foreach ($sub in @("bins", "bins\x64", "bin", "bin\x64", "engine", "Binaries\Win64")) {
+        & $tryLocal (Join-Path $rootNorm $sub)
+    }
+    $engines = Join-Path $rootNorm "engines"
+    if (Test-Path -LiteralPath $engines -PathType Container) {
+        foreach ($eng in @(Get-ChildItem -LiteralPath $engines -Directory -ErrorAction SilentlyContinue | Select-Object -First 8)) {
+            & $tryLocal $eng.FullName
+            & $tryLocal (Join-Path $eng.FullName "bin")
+            & $tryLocal (Join-Path $eng.FullName "bins")
+        }
+    }
+    return @($found)
+}
+
 function Test-IsDesktopLauncherRoot([string]$Dir) {
     if (-not $Dir -or (-not (Test-Path -LiteralPath $Dir -PathType Container))) {
         return [PSCustomObject]@{ IsLauncherRoot = $false; Reasons = @(); HasModsDir = $false; HasEnginesDir = $false; EngineCandidates = @() }
@@ -2134,12 +2303,12 @@ function Test-IsDesktopLauncherRoot([string]$Dir) {
     $directDx12Exes = @($nonWrapExes | Where-Object { Test-ExeImportsDx12 $_.FullName })
 
     # Only scan local engine subfolders inside $norm (engines\*\bin\, bins\, bin\, etc.) when markers or launcher EXEs exist.
+    # Do NOT call Find-CompanionDx12EngineDirs here: that function calls Test-IsDesktopLauncherRoot,
+    # and the mutual recursion overflows Windows PowerShell 5.1.
     $engineCands = @()
     $strongMarkers = ($hasEnginesDir -or $hasInternalDir -or $hasWebView2 -or $hasElectron)
     if ($strongMarkers -or ($launcherExes.Count -gt 0 -and $directDx12Exes.Count -eq 0 -and (-not $hasDirectAgility))) {
-        $allComp = @(Find-CompanionDx12EngineDirs $norm)
-        $localComp = @($allComp | Where-Object { $_.Dir.StartsWith("$norm\", [System.StringComparison]::OrdinalIgnoreCase) })
-        $engineCands = if ($localComp.Count -gt 0) { $localComp } else { $allComp }
+        $engineCands = @(Find-LocalLauncherEngineDirs $norm)
     }
 
     $isLauncherRoot = $false
@@ -2561,6 +2730,15 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
 
     # Determine target proxy filename (`dxgi.dll`, `version.dll`, or `mods\MenyooDX12.dll`).
     $existingProxyRel = Get-InstalledMenyooProxyRelPath $Dir
+    # Heal a stale Menyoo version.dll left by the earlier 1-click bug: if this runner does not
+    # import version.dll and dxgi.dll is absent or already Menyoo, install/update as dxgi.dll.
+    if ((-not $ProxyName) -and ($existingProxyRel -ieq "version.dll")) {
+        $dxgiNow = Join-Path $Dir "dxgi.dll"
+        $dxgiThirdParty = (Test-Path -LiteralPath $dxgiNow -PathType Leaf) -and (-not (Test-IsMenyooProxyDll $dxgiNow))
+        if ((-not $dxgiThirdParty) -and (-not (Test-RunnerDirImportsVersionDll $Dir))) {
+            $existingProxyRel = "dxgi.dll"
+        }
+    }
     if ($forceLauncherModsMode) {
         $targetProxyRel = if ($existingProxyRel -like "mods\*") { $existingProxyRel } else { "mods\MenyooDX12.dll" }
     } else {
@@ -2669,9 +2847,13 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
             Write-Host "[Upgrade] Removed stale Menyoo self-orig DLL: $origDll" -ForegroundColor Yellow
         }
         # If switching back from a prior Menyoo version.dll or mods\ install, remove ONLY verified Menyoo copies so Menyoo never double-loads.
+        # Also heal a stale Menyoo version.dll left beside a Menyoo/absent dxgi.dll when the runner does not import version.dll.
         if ((Test-Path -LiteralPath $verDll -PathType Leaf) -and (Test-IsMenyooProxyDll $verDll)) {
             Remove-Item -LiteralPath $verDll -Force -ErrorAction SilentlyContinue
             Write-Host "[Switch] Removed previous Menyoo version.dll to avoid double-loading." -ForegroundColor Yellow
+        }
+        if (Test-Path -LiteralPath $verMarker -PathType Leaf) {
+            Remove-Item -LiteralPath $verMarker -Force -ErrorAction SilentlyContinue
         }
         if ((Test-Path -LiteralPath $modsDll -PathType Leaf) -and (Test-IsMenyooProxyDll $modsDll)) {
             Remove-Item -LiteralPath $modsDll -Force -ErrorAction SilentlyContinue
@@ -3518,6 +3700,19 @@ function Invoke-InteractiveUninstall {
 function Find-AutoDetectedDx12Targets {
     $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
     $results = New-Object System.Collections.ArrayList
+    if (Get-Command Find-AmericasLauncherInstallTargets -ErrorAction SilentlyContinue) {
+        foreach ($at in @(Find-AmericasLauncherInstallTargets)) {
+            if (-not $at -or -not $at.Dir) { continue }
+            if ($at.Kind -eq "launcher-root" -or $at.Kind -eq "menyoo-package") { continue }
+            if ($seen.Add($at.Dir)) {
+                [void]$results.Add([PSCustomObject]@{
+                    Dir       = $at.Dir
+                    Exes      = @($at.Exes)
+                    Installed = [bool]$at.Installed
+                })
+            }
+        }
+    }
     $skipExeRx = '^(menyoo-preview|unins|setup|vc_redist|dxsetup|crashpad|updater|elevat|helper|chrome|msedge|firefox|brave|opera|discord|code|antigravity|obs64|steamwebhelper|explorer|dwm|taskmgr|powershell|pwsh|cmd|wt|conhost|nvidia|nvcontainer|radeon|amdsoftware|radeonsoftware|electron|spotify|teams|slack|zoom|notion|onedrive|searchhost|shellexperiencehost|startmenuexperiencehost|widgets|webview|msedgewebview2|gamebar|runtimebroker|svchost|lsass|csrss|services|blender|gimp|vlc)'
     $skipDirRx = '^(\.|Menyoo-DX12|menyoo-dx12|menyooStuff|Windows|ProgramData|\$Recycle\.Bin|System Volume Information|Microsoft|Packages|Temp|Programs|Google|Mozilla|NVIDIA|AMD|Intel|Steam|EpicGamesLauncher|CrashDumps|D3DSCache|NuGet|pip|uv|cache|npm|Yarn|node_modules|probes|scratch|target|dist|Discord|Antigravity|OneDrive|ElevatedDiagnostics|ConnectedDevicesPlatform|Comms|Publishers|SquirrelTemp|MenyooDX12)'
 
@@ -4368,6 +4563,188 @@ function Invoke-InteractiveInstall([string]$InstallMode = "both") {
 
 Show-Banner
 
+function Test-IsAdministratorSafe {
+    try { return [bool](Test-IsAdministrator) } catch { return $false }
+}
+
+function Invoke-MenyooDefenderExclusion([string[]]$Paths, [switch]$NoElevate) {
+    $clean = @($Paths | Where-Object { $_ -and (Test-MenyooSafeInstallDir $_) } | Select-Object -Unique)
+    if ($clean.Count -eq 0) { return $false }
+    if (-not (Test-IsAdministratorSafe)) {
+        if ($NoElevate) {
+            Write-Host "  [Defender] Not elevated -- skipped folder exclusions. Re-run Install-Menyoo.cmd as Administrator if dxgi.dll is quarantined." -ForegroundColor Yellow
+            return $false
+        }
+        Write-Host "  [Defender] Requesting Administrator permission to exclude Menyoo / Americas Launcher folders..." -ForegroundColor Cyan
+        try {
+            $joined = ($clean -join "|")
+            $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSCommandPath`"", "-AllowDefenderExclusion", "-GameDir", "`"$joined`"")
+            $proc = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs -Wait -PassThru
+            return ($proc.ExitCode -eq 0)
+        } catch {
+            Write-Host "  [Defender] Elevation cancelled or unavailable ($($_.Exception.Message))." -ForegroundColor Yellow
+            return $false
+        }
+    }
+    foreach ($p in $clean) {
+        try {
+            Add-MpPreference -ExclusionPath $p -ErrorAction Stop
+            Write-Host "  [Defender] Excluded folder: $p" -ForegroundColor Green
+        } catch {
+            Write-Host "  [Defender] Could not exclude '$p' ($($_.Exception.Message))." -ForegroundColor Yellow
+        }
+    }
+    return $true
+}
+
+function Get-OneClickInstallTargets {
+    $list = New-Object System.Collections.ArrayList
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    if (Get-Command Find-AmericasLauncherInstallTargets -ErrorAction SilentlyContinue) {
+        foreach ($at in @(Find-AmericasLauncherInstallTargets)) {
+            if (-not $at -or -not $at.Dir) { continue }
+            if ($at.Kind -eq "launcher-root" -or $at.Kind -eq "menyoo-package" -or $at.Kind -eq "mods") { continue }
+            if ($seen.Add($at.Dir)) { [void]$list.Add($at) }
+        }
+    }
+    foreach ($t in @(Find-AutoDetectedDx12Targets)) {
+        if ($t -and $t.Dir -and $seen.Add($t.Dir)) {
+            [void]$list.Add([PSCustomObject]@{
+                Dir = $t.Dir
+                Exes = @($t.Exes)
+                Installed = [bool]$t.Installed
+                Label = "DirectX 12 runner"
+                Kind = "dx12"
+            })
+        }
+    }
+    return @($list)
+}
+
+function Invoke-OneClickInstall {
+    Assert-PrebuiltInstallReady
+    Write-Host ""
+    Write-Host "  1-Click Install / Update  (Co-Op + Trainer)" -ForegroundColor Green
+    Write-Host "  Detecting Americas Launcher, Vodka, Darner, and other DirectX 12 runners..." -ForegroundColor Cyan
+    $targets = @(Get-OneClickInstallTargets)
+    if ($targets.Count -eq 0) {
+        Write-Host "  No runner folder was found automatically." -ForegroundColor Yellow
+        Write-Host "  Opening the advanced installer so you can pick a folder." -ForegroundColor Yellow
+        Invoke-InteractiveInstall "both"
+        return
+    }
+    Write-Host "  Found $($targets.Count) install target(s):" -ForegroundColor Green
+    foreach ($t in $targets) {
+        $state = if ($t.Installed) { "update" } else { "install" }
+        Write-Host ("    - [{0}] {1}  ({2})" -f $state, $t.Dir, $t.Label) -ForegroundColor White
+    }
+    foreach ($t in $targets) {
+        Write-Host ""
+        Write-Host "  Installing Both into: $($t.Dir)" -ForegroundColor Cyan
+        $prevProxy = $ProxyName
+        try {
+            $chosenProxy = Resolve-OneClickProxyName $t.Dir
+            if ($chosenProxy) {
+                $script:ProxyName = $chosenProxy
+                if ($chosenProxy -eq "version") {
+                    Write-Host "  [Coexistence] Existing third-party dxgi.dll detected and the runner imports version.dll -- installing Menyoo as version.dll." -ForegroundColor Yellow
+                } elseif ($chosenProxy -eq "dxgi") {
+                    Write-Host "  [Coexistence] Keeping Menyoo on dxgi.dll for this runner." -ForegroundColor DarkGray
+                }
+            }
+            Install-IntoGameFolder $t.Dir $false "both"
+        } finally {
+            $script:ProxyName = $prevProxy
+        }
+    }
+
+    $exclude = New-Object System.Collections.ArrayList
+    [void]$exclude.Add($RepoRoot)
+    $al = ""
+    if (Get-Command Get-AmericasLauncherRoot -ErrorAction SilentlyContinue) { $al = Get-AmericasLauncherRoot }
+    if ($al) { [void]$exclude.Add($al) }
+    foreach ($t in $targets) { [void]$exclude.Add($t.Dir) }
+
+    Write-Host ""
+    if (Test-IsAdministratorSafe) {
+        $null = Invoke-MenyooDefenderExclusion @($exclude) -NoElevate
+        $null = Invoke-CoopFirewallRule -NoElevate
+    } else {
+        $ans = "Y"
+        if ($Interactive) {
+            $ans = (Read-Host "  Add Windows Defender exclusions and the Co-Op firewall rule now (prompts UAC)? [Y/n]").Trim()
+        }
+        if (-not $ans -or $ans.StartsWith("Y") -or $ans.StartsWith("y")) {
+            $null = Invoke-MenyooDefenderExclusion @($exclude)
+            $null = Invoke-CoopFirewallRule
+        } else {
+            Write-Host "  Skipped Defender / firewall setup. If dxgi.dll disappears, add an exclusion for the install folder and Americas Launcher." -ForegroundColor Yellow
+        }
+    }
+    Write-Host ""
+    Write-Host "  Done. Launch the game from Americas Launcher (or your runner) and press F7." -ForegroundColor Green
+}
+
+function Invoke-OneClickUninstall {
+    Write-Host ""
+    Write-Host "  1-Click Uninstall / Restore" -ForegroundColor Yellow
+    $detected = @(Find-InstalledMenyooDirs)
+    if (Get-Command Find-AmericasLauncherInstallTargets -ErrorAction SilentlyContinue) {
+        foreach ($at in @(Find-AmericasLauncherInstallTargets)) {
+            if ($at -and $at.Installed -and ($detected -notcontains $at.Dir)) {
+                $detected += $at.Dir
+            }
+        }
+    }
+    if ($detected.Count -eq 0) {
+        Write-Host "  No Menyoo install was found to restore." -ForegroundColor Yellow
+        return
+    }
+    foreach ($d in $detected) {
+        Write-Host "  Restoring / uninstalling: $d" -ForegroundColor Cyan
+        Uninstall-FromGameFolder $d $false
+    }
+    Write-Host "  Uninstall finished. Original files were restored from backups where present." -ForegroundColor Green
+}
+
+if ($DetectOnly) {
+    $targets = @(Get-OneClickInstallTargets)
+    foreach ($t in $targets) {
+        Write-Output ("{0}`t{1}`t{2}" -f $t.Kind, $t.Installed, $t.Dir)
+    }
+    exit 0
+}
+
+if ($ProbeOneClickProxy) {
+    if (-not $GameDir) { throw "Pass -GameDir with -ProbeOneClickProxy" }
+    $chosen = Resolve-OneClickProxyName $GameDir
+    if (-not $chosen) { $chosen = "default" }
+    Write-Output $chosen
+    exit 0
+}
+
+if ($AllowDefenderExclusion) {
+    $paths = @()
+    if ($GameDir) { $paths = @($GameDir -split '\|') }
+    if ($paths.Count -eq 0) {
+        if ($RepoRoot) { $paths += $RepoRoot }
+        $al = Get-AmericasLauncherRoot
+        if ($al) { $paths += $al }
+    }
+    $ok = Invoke-MenyooDefenderExclusion $paths -NoElevate
+    if ($ok) { exit 0 } else { exit 1 }
+}
+
+if ($OneClick) {
+    Invoke-OneClickInstall
+    exit 0
+}
+
+if ($OneClickUninstall) {
+    Invoke-OneClickUninstall
+    exit 0
+}
+
 if ($AllowCoopFirewall) {
     $null = Invoke-CoopFirewallRule
     exit 0
@@ -4393,52 +4770,54 @@ if ($Uninstall) {
 }
 
 if ($Interactive -and (-not $GameDir) -and (-not $InstallDir) -and (-not $LaunchPreview)) {
-    Write-Host "  Choose what to install into ANY DirectX 12 game or runner:" -ForegroundColor White
-    Write-Host "   [1] Menyoo DX12 Trainer   (Solo mod menu -- zero Co-Op UI or networking)" -ForegroundColor Green
-    Write-Host "   [2] Menyoo Online Co-Op   (Pure 1:1 Shared World Co-Op -- zero trainer cheats)" -ForegroundColor Cyan
-    Write-Host "   [3] Both                  (Menyoo DX12 Trainer + Menyoo Online Co-Op)" -ForegroundColor Green
-    Write-Host "  (Using OptiScaler / ReShade / another dxgi.dll mod? Installer offers 1-click version.dll!)" -ForegroundColor DarkGray
+    Write-Host "  1-click setup (recommended):" -ForegroundColor White
+    Write-Host "   [1] Install / Update     (Co-Op + Trainer -- auto-detects Americas Launcher)" -ForegroundColor Green
+    Write-Host "   [2] Uninstall / Restore  (Removes Menyoo and restores backups)" -ForegroundColor Yellow
+    Write-Host "   [3] Advanced installer   (Pick Trainer / Co-Op / Both and a folder)" -ForegroundColor Cyan
     Write-Host ""
-    Write-Host "  Maintenance & Utilities:" -ForegroundColor White
-    Write-Host "   [4] Uninstall             (Auto-detect or pick folder -- restores backups)" -ForegroundColor Yellow
-    Write-Host "   [5] Allow Co-Op Firewall  (Open UDP 7788, 27016-27020 in Windows Firewall)" -ForegroundColor Magenta
-    Write-Host "   [U] Check & Update        (1-Click Auto-Updater -- preserves mode & saves)" -ForegroundColor White
-    Write-Host "   [P] Desktop UI Preview    (Preview menu on desktop ONLY -- NOT for gameplay)" -ForegroundColor DarkGray
+    Write-Host "  Press Enter for [1]. Americas Launcher users do not need to find Vodka or Darner folders." -ForegroundColor DarkGray
     Write-Host ""
-    $choice = Read-Host "  Enter 1, 2, 3, 4, 5, U, or P"
-    switch ($choice.Trim().ToUpperInvariant()) {
+    $choice = Read-Host "  Enter 1, 2, or 3"
+    $choiceNorm = $choice.Trim().ToUpperInvariant()
+    if (-not $choiceNorm) { $choiceNorm = "1" }
+    switch ($choiceNorm) {
         "1" {
-            Invoke-InteractiveInstall "trainer"
+            Invoke-OneClickInstall
             exit 0
         }
         "2" {
-            Invoke-InteractiveInstall "online"
+            Invoke-OneClickUninstall
             exit 0
         }
         "3" {
-            Invoke-InteractiveInstall "both"
-            exit 0
-        }
-        "4" {
-            Invoke-InteractiveUninstall
-            exit 0
-        }
-        "5" {
-            $null = Invoke-CoopFirewallRule
-            exit 0
-        }
-        "U" {
-            Invoke-MenyooUpdate
-            exit 0
-        }
-        "P" {
-            $LaunchPreview = $true
+            Write-Host ""
+            Write-Host "  Advanced installer:" -ForegroundColor White
+            Write-Host "   [1] Menyoo DX12 Trainer   (Solo mod menu -- zero Co-Op UI or networking)" -ForegroundColor Green
+            Write-Host "   [2] Menyoo Online Co-Op   (Pure 1:1 Shared World Co-Op -- zero trainer cheats)" -ForegroundColor Cyan
+            Write-Host "   [3] Both                  (Menyoo DX12 Trainer + Menyoo Online Co-Op)" -ForegroundColor Green
+            Write-Host "   [4] Uninstall             (Auto-detect or pick folder -- restores backups)" -ForegroundColor Yellow
+            Write-Host "   [5] Allow Co-Op Firewall  (Open UDP 7788, 27016-27020 in Windows Firewall)" -ForegroundColor Magenta
+            Write-Host "   [U] Check & Update        (1-Click Auto-Updater -- preserves mode & saves)" -ForegroundColor White
+            Write-Host "   [P] Desktop UI Preview    (Preview menu on desktop ONLY -- NOT for gameplay)" -ForegroundColor DarkGray
+            Write-Host ""
+            $adv = (Read-Host "  Enter 1, 2, 3, 4, 5, U, or P").Trim().ToUpperInvariant()
+            switch ($adv) {
+                "1" { Invoke-InteractiveInstall "trainer"; exit 0 }
+                "2" { Invoke-InteractiveInstall "online"; exit 0 }
+                "3" { Invoke-InteractiveInstall "both"; exit 0 }
+                "4" { Invoke-InteractiveUninstall; exit 0 }
+                "5" { $null = Invoke-CoopFirewallRule; exit 0 }
+                "U" { Invoke-MenyooUpdate; exit 0 }
+                "P" { $LaunchPreview = $true }
+                default { Write-Host "Cancelled." -ForegroundColor Yellow; exit 0 }
+            }
         }
         default {
             Write-Host "Cancelled." -ForegroundColor Yellow
             exit 0
         }
     }
+    if (-not $LaunchPreview) { exit 0 }
 }
 
 if ($GameDir) {

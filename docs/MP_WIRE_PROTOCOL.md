@@ -24,7 +24,7 @@ All fields use **explicit little-endian encoding**, **zero dynamic memory alloca
 
 ---
 
-## 2. `MYCP` v3 Gameplay Packet Kinds (`1..=10`)
+## 2. `MYCP` v3 Gameplay Packet Kinds (`1..=11`)
 
 Every `MYCP` packet begins with the 4-byte ASCII magic `"MYCP"`, version `3`, and 1-byte `kind`:
 
@@ -40,6 +40,7 @@ Every `MYCP` packet begins with the 4-byte ASCII magic `"MYCP"`, version `3`, an
 | `8` | `MYCP_PKT_PARTY_SYNC` | Variable | Party modes (`CHAOS_EVENT`, `RACE_CONTROL`, `RACE_PROGRESS`, `TAG_STATE`, `SPOONER_PROP_BATCH` up to `16` props) |
 | `9` | `MYCP_PKT_CHAT` | Variable | Live text chat (`24 B` sender + `120 B` UTF-8 message, emote/system flags) |
 | `10` | `MYCP_PKT_KILL_NOTICE` | Variable | Killfeed notification (`24 B` killer/victim/weapon names, PvP & headshot flags) |
+| `11` | `MYCP_PKT_SAVE_SYNC` | Variable (`<= 1160 B`) | Chunked Host story-save transfer (`OFFER` / `REQUEST` / `CHUNK` / `ACK` / `COMPLETE` / `ABORT` / `CACHE_HIT`) with SHA-256, size caps, and filename validation |
 
 ### Validation Guards (Enforced in Both Rust and C99)
 

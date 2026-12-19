@@ -100,6 +100,7 @@ extern "C" {
 #define MYCP_PKT_PARTY_SYNC     8u
 #define MYCP_PKT_CHAT           9u
 #define MYCP_PKT_KILL_NOTICE    10u
+#define MYCP_PKT_SAVE_SYNC      11u
 
 /* State header flags */
 #define MYCP_FLAG_IN_VEHICLE    (1u << 0)

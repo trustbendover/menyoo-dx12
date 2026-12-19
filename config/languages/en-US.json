@@ -6011,6 +6011,9 @@
     "Traffic & Crowds": "Traffic & Crowds",
     "Normal keeps synced streets; Empty clears ambient traffic & crowds in Free Roam.": "Normal keeps synced streets; Empty clears ambient traffic & crowds in Free Roam.",
     "Free Cam / Spooner Hotkey": "Free Cam / Spooner Hotkey",
-    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables)."
+    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).",
+    "Sync Host Save on Join": "Sync Host Save on Join",
+    "Downloads the Host story save. Your saves restore when you leave.": "Downloads the Host story save. Your saves restore when you leave.",
+    "Save Sync Status": "Save Sync Status"
   }
 }

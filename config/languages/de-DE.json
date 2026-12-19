@@ -6010,6 +6010,9 @@
     "Traffic & Crowds": "Verkehr & Passanten",
     "Normal keeps synced streets; Empty clears ambient traffic & crowds in Free Roam.": "Normal synchronisiert Straßen; Leer entfernt Verkehr & Passanten im freien Spiel.",
     "Free Cam / Spooner Hotkey": "Freie Kamera / Spooner-Taste",
-    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Globale Taste für Spooner / Freie Kamera (Standard F9; Rücktaste = Aus)."
+    "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).": "Globale Taste für Spooner / Freie Kamera (Standard F9; Rücktaste = Aus).",
+    "Sync Host Save on Join": "Host-Spielstand beim Beitritt syncen",
+    "Downloads the Host story save. Your saves restore when you leave.": "Laedt den Story-Spielstand des Hosts. Deine Spielstaende werden beim Verlassen wiederhergestellt.",
+    "Save Sync Status": "Spielstand-Sync-Status"
   }
 }
