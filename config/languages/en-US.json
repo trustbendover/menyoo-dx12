@@ -6068,6 +6068,11 @@
     "Object Spooner (Classic)": "Object Spooner (Classic)",
     "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).": "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).",
     "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.": "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.",
-    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "Story guests follow Host wanted stars. Free-Roam stays independent by default."
+    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "Story guests follow Host wanted stars. Free-Roam stays independent by default.",
+    "Menyoo VI: Ben Dover Edition — Pure-Rust DirectX 12 Mod Menu": "Menyoo VI: Ben Dover Edition — Pure-Rust DirectX 12 Mod Menu",
+    "Rejoin Previous Session": "Rejoin Previous Session",
+    "Rejoins the last Co-Op lobby saved before a crash or disconnect.": "Rejoins the last Co-Op lobby saved before a crash or disconnect.",
+    "Cancel Rejoin": "Cancel Rejoin",
+    "Stops automatic reconnect attempts and stays offline.": "Stops automatic reconnect attempts and stays offline."
   }
 }

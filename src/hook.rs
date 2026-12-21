@@ -11995,7 +11995,8 @@ extern "system" fn menyoo_main_tick_trampoline() {
     }
     let has_coop = crate::coop::is_active()
         || crate::coop::has_pending_despawns()
-        || crate::coop::has_pending_auto_join();
+        || crate::coop::has_pending_auto_join()
+        || crate::coop::has_pending_auto_rejoin();
 
     let mut batch: Vec<MainThreadCmd> = Vec::new();
     if HAS_QUEUED_CMDS.load(Ordering::Acquire)

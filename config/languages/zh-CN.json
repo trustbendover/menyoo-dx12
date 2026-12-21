@@ -6067,6 +6067,11 @@
     "Object Spooner (Classic)": "物体编辑器（经典）",
     "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).": "电影自由相机全局热键（默认 F11；Enter = 按下按键）。",
     "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.": "Spooner 快捷键打开经典物体编辑器或无 HUD 电影自由相机。",
-    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "剧情合作中访客跟随主机通缉星级。自由模式默认保持独立。"
+    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "剧情合作中访客跟随主机通缉星级。自由模式默认保持独立。",
+    "Menyoo VI: Ben Dover Edition — Pure-Rust DirectX 12 Mod Menu": "Menyoo VI: Ben Dover Edition — 纯 Rust DirectX 12 修改器菜单",
+    "Rejoin Previous Session": "重新加入上次会话",
+    "Rejoins the last Co-Op lobby saved before a crash or disconnect.": "重新加入崩溃或断线前保存的上一个合作大厅。",
+    "Cancel Rejoin": "取消重新加入",
+    "Stops automatic reconnect attempts and stays offline.": "停止自动重连并保持离线。"
   }
 }

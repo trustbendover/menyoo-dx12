@@ -126,6 +126,27 @@ impl MenyooState {
 
                 // 1-Click Hosting: Host Story Co-Op (2P/4P) & Host Free Roam (when live -> Copy Invite Code + Leave Session).
                 if st.mode == crate::coop::COOP_MODE_OFF {
+                    if crate::coop::has_pending_auto_rejoin() {
+                        items.push(
+                            MenuItem::option(
+                                "Cancel Rejoin",
+                                Action::CoopCancelAutoRejoin,
+                                "Stops automatic reconnect attempts and stays offline.",
+                                true,
+                            )
+                            .with_tag(format!("{}/6", crate::coop::auto_rejoin_attempts().max(1))),
+                        );
+                    } else if let Some(tag) = crate::coop::last_session_menu_tag() {
+                        items.push(
+                            MenuItem::option(
+                                "Rejoin Previous Session",
+                                Action::CoopRejoinPreviousSession,
+                                "Rejoins the last Co-Op lobby saved before a crash or disconnect.",
+                                true,
+                            )
+                            .with_tag(truncate_menu_label(&tag, 18)),
+                        );
+                    }
                     let story_p = if self.cfg.coop_story_party_size >= 4 { 4 } else { 2 };
                     let priv_lbl = if self.cfg.coop_lobby_public { "Public" } else { "Private" };
                     let story_tag = if crate::coop::room_password_is_set() {
@@ -1832,6 +1853,36 @@ impl MenyooState {
                         );
                     }
                 }
+            }
+            Action::CoopRejoinPreviousSession => {
+                if crate::coop::start_rejoin_previous_session_async() {
+                    self.push_toast(
+                        "Online Co-Op",
+                        "Rejoining",
+                        "Rejoining the previous session…",
+                        Duration::from_secs(4),
+                        true,
+                    );
+                } else {
+                    sound::play(MenuSound::Error);
+                    self.push_toast(
+                        "Online Co-Op",
+                        "Rejoin Unavailable",
+                        "No previous session is saved, or a connect is already running.",
+                        Duration::from_secs(4),
+                        false,
+                    );
+                }
+            }
+            Action::CoopCancelAutoRejoin => {
+                crate::coop::cancel_auto_rejoin(true);
+                self.push_toast(
+                    "Online Co-Op",
+                    "Rejoin Cancelled",
+                    "Automatic reconnect stopped.",
+                    Duration::from_secs(3),
+                    false,
+                );
             }
             Action::CoopLeaveLobby => {
                 self.coop_selected_peer_id = None;

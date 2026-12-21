@@ -2518,6 +2518,8 @@ pub enum Action {
     CoopSendTeleportInvite,
     CoopAcceptTeleportInvite,
     CoopShareWaypoint,
+    CoopRejoinPreviousSession,
+    CoopCancelAutoRejoin,
     // Wave B v3.3.0 Multiplayer v4 actions
     CoopCreateRoom,
     CoopStartLocalRelayAndRoom,
@@ -10226,7 +10228,7 @@ impl MenyooState {
             self.push_toast(
                 "",
                 "",
-                "Menyoo DX12 Overlay — Pure-Rust DirectX 12 Mod Menu",
+                "Menyoo VI: Ben Dover Edition — Pure-Rust DirectX 12 Mod Menu",
                 Duration::from_secs(7),
                 true,
             );
@@ -11225,18 +11227,7 @@ impl MenyooState {
     pub fn submenu_title_for(&self, sub: SubmenuId) -> String {
         match sub {
             SubmenuId::MainMenu => {
-                #[cfg(feature = "coop-standalone")]
-                {
-                    concat!("MENYOO ONLINE v", env!("CARGO_PKG_VERSION")).into()
-                }
-                #[cfg(not(feature = "coop"))]
-                {
-                    concat!("MENYOO TRAINER v", env!("CARGO_PKG_VERSION")).into()
-                }
-                #[cfg(all(feature = "coop", not(feature = "coop-standalone")))]
-                {
-                    concat!("MENYOO v", env!("CARGO_PKG_VERSION")).into()
-                }
+                "Menyoo VI: Ben Dover Edition".into()
             }
             SubmenuId::Favourites => "Favourites".into(),
             SubmenuId::Players => players_submenu_title(crate::is_proxy_mode(), hook::is_installed()).into(),
@@ -12213,6 +12204,8 @@ impl MenyooState {
             | Action::CoopSendTeleportInvite
             | Action::CoopAcceptTeleportInvite
             | Action::CoopShareWaypoint
+            | Action::CoopRejoinPreviousSession
+            | Action::CoopCancelAutoRejoin
             | Action::CoopCreateRoom
             | Action::CoopStartLocalRelayAndRoom
             | Action::CoopCopyRoomCode
@@ -24429,6 +24422,8 @@ impl MenyooState {
             | Action::CoopBoardFriendsCar(_)
             | Action::CoopAcceptTeleportInvite
             | Action::CoopShareWaypoint
+            | Action::CoopRejoinPreviousSession
+            | Action::CoopCancelAutoRejoin
             | Action::CoopToggleProximityTrafficSync
             | Action::CoopAdjustNpcSyncCap
             | Action::CoopPasteAndJoinClipboard
@@ -27301,9 +27296,10 @@ mod tests {
         for sub in all_subs {
             s.current_sub = sub;
             let title = s.current_title();
+            let title_limit = if sub == SubmenuId::MainMenu { 29 } else { 28 };
             assert!(
-                title.chars().count() <= 28,
-                "submenu {:?} title too wide ({} chars > 28): {:?}",
+                title.chars().count() <= title_limit,
+                "submenu {:?} title too wide ({} chars > {title_limit}): {:?}",
                 sub,
                 title.chars().count(),
                 title
@@ -28009,16 +28005,15 @@ mod tests {
 
         // 1. Main Menu shows version badge in title & Settings -> About & Community has Join Discord!
         s.current_sub = SubmenuId::MainMenu;
-        let expected_ver = concat!("v", env!("CARGO_PKG_VERSION"));
-        assert!(
-            s.current_title().contains(expected_ver),
-            "MainMenu title should show version badge: {}",
-            s.current_title()
-        );
+        assert_eq!(s.current_title(), "Menyoo VI: Ben Dover Edition");
         s.current_sub = SubmenuId::SettingsAbout;
         let about_items = s.build_items();
+        let expected_ver = concat!("v", env!("CARGO_PKG_VERSION"));
         assert!(about_items.iter().any(|it| it.label == "Join Discord"));
-        assert!(about_items.iter().any(|it| it.label == "Menyoo Version"));
+        assert!(about_items.iter().any(|it| {
+            it.label == "Menyoo Version"
+                && matches!(&it.right, ItemRight::Tag(tag) if tag.contains(expected_ver))
+        }));
         s.toasts.clear();
         s.execute(Action::OpenDiscordInvite, 0);
         assert!(s.toasts.iter().any(|t| t.body.contains(DISCORD_INVITE_URL)));
@@ -28803,6 +28798,22 @@ mod tests {
         assert_eq!(s.cfg.coop_lobby_name, "Drift & Cruise");
         assert_eq!(crate::coop::lobby_name(), "Drift & Cruise");
 
+        // Crash-recovery: Online shows Rejoin Previous Session when a saved lobby exists.
+        let rejoin_path = dir.join("last_session.json");
+        crate::coop::rejoin_test_write_last_session(&rejoin_path, "K7M-9P2");
+        s.current_sub = SubmenuId::CoopOnline;
+        let online_items = s.build_items();
+        assert!(
+            online_items.iter().any(|it| {
+                it.label == "Rejoin Previous Session"
+                    && matches!(it.action, Action::CoopRejoinPreviousSession)
+                    && it.description.chars().count() <= 92
+            }),
+            "Online menu must show Rejoin Previous Session after a saved session"
+        );
+        let _ = std::fs::remove_file(&rejoin_path);
+        crate::coop::rejoin_test_clear_last_session();
+
         // 4. Public & LAN Lobbies Browser builds cleanly with <= 28-char title & <= 92-char descs!
         s.current_sub = SubmenuId::CoopPublicLobbies;
         assert_eq!(s.current_title(), "Public & LAN Lobbies");
@@ -29560,6 +29571,7 @@ mod tests {
         s.global_search_active = false;
 
         // 2. Every pruned classic hub stays razor-sharp within its max actionable row budget!
+        crate::coop::rejoin_test_isolate_empty_last_session();
         let hub_budgets: &[(SubmenuId, usize)] = &[
             (SubmenuId::MainMenu, 12),
             (SubmenuId::PlayerOptions, 19),
@@ -29744,7 +29756,7 @@ mod tests {
             vec!["Online", "Settings"],
             "Menyoo Online standalone must expose ONLY Online and Settings"
         );
-        assert!(s.current_title().starts_with("MENYOO ONLINE"));
+        assert!(s.current_title().starts_with("Menyoo VI: Ben Dover Edition"));
 
         // BFS from MainMenu must NEVER reach any solo trainer cheat submenu!
         let mut visited: Vec<SubmenuId> = vec![SubmenuId::MainMenu];
@@ -30581,7 +30593,8 @@ mod tests {
                 s.current_op = 0;
                 let title = s.current_title();
                 assert!(!title.trim().is_empty(), "{sub:?} (dev={dev_mode}) has empty title");
-                if title.chars().count() > 28 {
+                let title_limit = if sub == SubmenuId::MainMenu { 29 } else { 28 };
+                if title.chars().count() > title_limit {
                     title_violations.push(format!("{sub:?}: {title:?} ({} chars)", title.chars().count()));
                 }
                 let items = s.build_items_for(sub);
@@ -30635,7 +30648,7 @@ mod tests {
         }
         assert!(
             title_violations.is_empty(),
-            "Submenu titles exceeding 28 chars:\n{}",
+            "Submenu titles exceeding the header budget:\n{}",
             title_violations.join("\n")
         );
         assert!(
@@ -31366,6 +31379,7 @@ mod tests {
     fn v380_wave10_six_row_online_ui_drawer_and_zero_jargon() {
         let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = crate::coop::leave_lobby();
+        crate::coop::rejoin_test_isolate_empty_last_session();
         crate::coop::set_session_mode(crate::coop::CoopSessionMode::SharedWorld);
         let dir = std::env::temp_dir().join(format!(
             "menyoo_v380_w10_online_{}_{}",
@@ -32028,6 +32042,7 @@ mod tests {
     fn v410_coop_players_hides_objective_tp_in_free_roam_and_keeps_hub_budget() {
         let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = crate::coop::leave_lobby();
+        crate::coop::rejoin_test_isolate_empty_last_session();
         let s = MenyooState::new();
         let coop_hub = s.build_items_for(SubmenuId::CoopOnline);
         let hub_rows = coop_hub

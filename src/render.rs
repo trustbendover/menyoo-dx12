@@ -7527,7 +7527,7 @@ impl MenyooRenderer {
     /// Cheeky Session Status Counter HUD badge (opt-in inside Misc -> Studio Presets!).
     fn draw_uptime_badge(&mut self, state: &MenyooState, phase: f32) {
         let messages = [
-            "MENYOO DX12 FOR GTA  |  PURE RUST OVERLAY",
+            "MENYOO VI: BEN DOVER EDITION  |  PURE RUST OVERLAY",
             "DIRECTX 12 SWAPCHAIN OVERLAY  |  PRESS F7 TO TOGGLE",
             "0.00ms GPU OVERHEAD WHEN CLOSED  |  16 BUILT-IN THEMES",
             "3D OBJECT SPOONER  •  18 FUN GUNS  •  SCHEMA v12.0",
@@ -7575,7 +7575,7 @@ impl MenyooRenderer {
             let text = if is_live {
                 format!("{:.1} FPS  ({:.1} ms)", snap.fps, snap.frame_ms)
             } else {
-                "MENYOO DX12  •  READY".to_owned()
+                "BEN DOVER EDITION  •  READY".to_owned()
             };
             let (w, h) = if is_live {
                 self.text.measure_volatile(&text, MenuFont::Impact, 26, true)

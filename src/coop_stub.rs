@@ -2107,6 +2107,22 @@ pub fn poll_live_auto_join_file() -> bool { false }
 #[inline(always)]
 pub fn has_pending_auto_join() -> bool { false }
 #[inline(always)]
+pub fn has_pending_auto_rejoin() -> bool { false }
+#[inline(always)]
+pub fn auto_rejoin_attempts() -> u8 { 0 }
+#[inline(always)]
+pub fn cancel_auto_rejoin(_notify: bool) {}
+#[inline(always)]
+pub fn last_session_menu_tag() -> Option<String> { None }
+#[inline(always)]
+pub fn start_rejoin_previous_session_async() -> bool { false }
+#[cfg(test)]
+pub fn rejoin_test_write_last_session(_path: &std::path::Path, _room_code: &str) {}
+#[cfg(test)]
+pub fn rejoin_test_clear_last_session() {}
+#[cfg(test)]
+pub fn rejoin_test_isolate_empty_last_session() {}
+#[inline(always)]
 pub fn consume_pending_auto_join_once() -> bool { false }
 #[inline(always)]
 pub fn try_consume_auto_join_default_async() -> bool { false }

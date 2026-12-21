@@ -23,6 +23,51 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU16, AtomicU32, A
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+#[path = "coop_rejoin.rs"]
+mod rejoin;
+pub use rejoin::{
+    auto_rejoin_attempts, auto_rejoin_backoff_ms, cancel_auto_rejoin, has_pending_auto_rejoin,
+    last_session_menu_tag, load_last_session, persist_active_session, start_rejoin_previous_session_async,
+    LastSessionRecord,
+};
+
+#[cfg(test)]
+pub fn rejoin_test_write_last_session(path: &std::path::Path, room_code: &str) {
+    rejoin::set_last_session_path_for_test(Some(path.to_path_buf()));
+    let _ = rejoin::persist_last_session(&LastSessionRecord {
+        schema: 1,
+        role: "client".into(),
+        mode: "room".into(),
+        room_code: room_code.to_owned(),
+        endpoint: "127.0.0.1:27019".into(),
+        password: String::new(),
+        player_name: "Tester".into(),
+        player_uid: String::new(),
+        label: format!("Room {room_code}"),
+        local_relay: false,
+        saved_unix: 1,
+    });
+}
+
+#[cfg(test)]
+pub fn rejoin_test_clear_last_session() {
+    rejoin::set_last_session_path_for_test(None);
+}
+
+#[cfg(test)]
+pub fn rejoin_test_isolate_empty_last_session() {
+    let path = std::env::temp_dir().join(format!(
+        "menyoo_last_session_empty_{}_{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::remove_file(&path);
+    rejoin::set_last_session_path_for_test(Some(path));
+}
+
 pub use menyoo_mp_proto::{
     ACT_AIM, ACT_CROUCH, ACT_DEAD, ACT_FIRE, ACT_IN_CUTSCENE, ACT_IN_INTERIOR, ACT_IN_VEH,
     ACT_JUMP, ACT_MELEE, ACT_PASSENGER, ACT_PRONE, ACT_RAGDOLL, ACT_RELOAD, ACT_RUN, ACT_SPRINT,
@@ -3036,6 +3081,7 @@ pub fn queue_pending_despawns(ptrs: Vec<u64>) {
 /// Synchronously leaves any active session and queues all spawned remote proxy entities for
 /// main-thread despawn (prevents Leave -> immediate Host/Join async races!).
 pub fn leave_lobby_and_queue_despawns() -> usize {
+    cancel_auto_rejoin(true);
     let ptrs = leave_lobby();
     let count = ptrs.len();
     queue_pending_despawns(ptrs);
@@ -13154,6 +13200,7 @@ pub fn peek_clipboard_join_hint() -> Option<String> {
 /// `130.61.47.123:27019`, or selected region/custom relay) with automatic silent embedded-relay + UPnP +
 /// NAT-PMP + STUN + IPv6 + always-on LAN v2 beacon fallback!
 pub fn start_host_session_smart_async(player_name: String) -> bool {
+    cancel_auto_rejoin(false);
     if COOP_CONNECTING.swap(true, Ordering::AcqRel) {
         return false;
     }
@@ -13204,6 +13251,7 @@ fn find_cached_dedicated_addr_by_code(code_str: &str) -> Option<(String, String)
 /// Unified non-blocking **Join by Code / Invite / IP** async launcher (`0.00 ms` UI stall):
 /// accepts `K7M-9P2`, `K7M-9P2:Password`, `host[:port] K7M-9P2[:Password]`, or direct `IP:Port` / `[IPv6]:Port`!
 pub fn start_join_smart_async(input: String, player_name: String) -> bool {
+    cancel_auto_rejoin(false);
     if COOP_CONNECTING.swap(true, Ordering::AcqRel) {
         return false;
     }
@@ -13289,6 +13337,7 @@ pub fn start_join_by_password_async(
     explicit_code: Option<String>,
     player_name: String,
 ) -> bool {
+    cancel_auto_rejoin(false);
     if COOP_CONNECTING.swap(true, Ordering::AcqRel) {
         return false;
     }
@@ -13327,6 +13376,7 @@ pub fn start_join_by_password_async(
 /// Non-blocking Session Mode 1: creates a room on a background thread (`0.00 ms` render/game stall).
 /// Completion or error is delivered via `drain_async_toasts()` / `tick_network_and_peers()`.
 pub fn start_create_room_async(relay_addr: String, player_name: String) -> bool {
+    cancel_auto_rejoin(false);
     if COOP_CONNECTING.swap(true, Ordering::AcqRel) {
         return false;
     }
@@ -13354,6 +13404,7 @@ pub fn start_join_room_by_code_async(
     code_input: String,
     player_name: String,
 ) -> bool {
+    cancel_auto_rejoin(false);
     if COOP_CONNECTING.swap(true, Ordering::AcqRel) {
         return false;
     }
@@ -13372,6 +13423,7 @@ pub fn start_join_room_by_code_async(
 
 /// Non-blocking Session Mode 4b: resolves & joins a direct P2P host on a background thread (`0.00 ms` stall).
 pub fn start_join_lobby_async(peer_addr: String, player_name: String) -> bool {
+    cancel_auto_rejoin(false);
     if COOP_CONNECTING.swap(true, Ordering::AcqRel) {
         return false;
     }
@@ -13752,6 +13804,7 @@ fn create_room_with_embedded(
     set_conn_error(None);
 
     crate::coop_save::begin_host_session();
+    persist_active_session();
     tracing::info!("[COOP] Created room {code_str} via relay {relay_str} (peer_id={local_id:#x})");
     Ok(code_str)
 }
@@ -13824,7 +13877,7 @@ pub fn join_room_by_password(
     join_room_by_code_with_secret(relay_addr, &code_input, Some(&clean_pw), player_name)
 }
 
-fn join_room_by_code_with_secret(
+pub(crate) fn join_room_by_code_with_secret(
     relay_addr: &str,
     code_input: &str,
     password_override: Option<&str>,
@@ -13844,6 +13897,17 @@ fn join_room_by_code_with_secret(
     } else {
         configured_room_secret()
     };
+    if let Some(ref pw) = explicit_pw {
+        rejoin::remember_join_secret(pw);
+    } else if pass_hash64 != 0 {
+        let secret = COOP_ROOM_PASSWORD
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        rejoin::remember_join_secret(&secret);
+    } else {
+        rejoin::remember_join_secret("");
+    }
     let room_code = match RoomCode::parse(eff_code_str) {
         Some(c) => c,
         None if eff_code_str.trim().is_empty() && saved_static_code.is_some() => {
@@ -14278,6 +14342,7 @@ fn join_room_by_code_with_secret(
     set_conn_error(None);
 
     crate::coop_save::begin_guest_session();
+    persist_active_session();
     tracing::info!(
         "[COOP] Joined room {code_str} via relay {relay_str} (host={host_peer_id:#x}, peers={})",
         initial_peers.len()
@@ -14421,6 +14486,7 @@ fn host_lobby_inner(bind_port: u16, player_name: &str) -> Result<(String, u16), 
     COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
     COOP_ACTIVE.store(true, Ordering::Release);
     crate::coop_save::begin_host_session();
+    persist_active_session();
     tracing::info!("[COOP] Direct P2P Host listening on {bind_display} (peer_id={local_id:#x})");
     Ok((bind_display, actual_port))
 }
@@ -14512,6 +14578,7 @@ pub fn join_lobby(peer_addr: &str, player_name: &str) -> Result<String, String> 
     COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
     COOP_ACTIVE.store(true, Ordering::Release);
     crate::coop_save::begin_guest_session();
+    persist_active_session();
     tracing::info!("[COOP] Direct P2P Client joining {remote_str} (peer_id={local_id:#x})");
     Ok(remote_str)
 }
@@ -14525,6 +14592,7 @@ pub fn join_dedicated_server(
     password: &str,
     player_uid: &str,
 ) -> Result<String, String> {
+    rejoin::remember_join_secret(password);
     let resolved = resolve_socket_addr_fast(server_addr, DEFAULT_DEDICATED_SERVER_PORT)?;
 
     queue_despawns(leave_lobby());
@@ -14741,6 +14809,7 @@ pub fn join_dedicated_server(
     COOP_MODE.store(COOP_MODE_CLIENT, Ordering::Release);
     COOP_SESSION_GEN.fetch_add(1, Ordering::AcqRel);
     COOP_ACTIVE.store(true, Ordering::Release);
+    persist_active_session();
     tracing::info!("[COOP] Connected to Dedicated Server {remote_str} (peer_id={local_id:#x})");
     Ok(remote_str)
 }
@@ -14752,6 +14821,7 @@ pub fn start_join_dedicated_async(
     password: String,
     player_uid: String,
 ) -> bool {
+    cancel_auto_rejoin(false);
     if COOP_CONNECTING.swap(true, Ordering::AcqRel) {
         return false;
     }
@@ -16992,7 +17062,9 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
     let has_toasts = COOP_HAS_ASYNC_TOASTS.load(Ordering::Acquire);
     COOP_LOCAL_IN_INTERIOR.store((local.action_flags & ACT_IN_INTERIOR) != 0, Ordering::Relaxed);
     let force_ws_clear = COOP_FORCE_WORLD_SYNC_CLEAR.swap(false, Ordering::AcqRel);
-    if !is_active() && !has_despawns && !has_toasts && !force_ws_clear {
+    rejoin::tick_auto_rejoin();
+    let has_toasts = has_toasts || COOP_HAS_ASYNC_TOASTS.load(Ordering::Acquire);
+    if !is_active() && !has_despawns && !has_toasts && !force_ws_clear && !has_pending_auto_rejoin() {
         return CoopTickActions::default();
     }
     let mut actions = CoopTickActions::default();
@@ -17003,7 +17075,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
     if has_despawns {
         actions.despawn_entities.extend(drain_pending_despawns());
     }
-    if has_toasts {
+    if has_toasts || COOP_HAS_ASYNC_TOASTS.load(Ordering::Acquire) {
         actions.toasts.extend(drain_async_toasts());
     }
     if !is_active() {
@@ -17376,6 +17448,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
         if let Some(handle) = embedded {
             handle.stop();
         }
+        rejoin::note_unexpected_disconnect(&reason);
         return actions;
     }
     if let Some((meta_rc, meta_pid, flags, max_players, name)) = incoming_room_meta
@@ -17568,6 +17641,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                 if let Some(handle) = embedded {
                     handle.stop();
                 }
+                rejoin::note_unexpected_disconnect("Host left or room closed — disconnected cleanly.");
                 return actions;
             }
             RoomErrorCode::Kicked | RoomErrorCode::Banned => {
@@ -17631,6 +17705,9 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                             if let Some(handle) = embedded {
                                 handle.stop();
                             }
+                            rejoin::note_unexpected_disconnect(
+                                "Lost connection to relay room — disconnected cleanly.",
+                            );
                             return actions;
                         }
                     }
@@ -21175,6 +21252,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
     // 2. Evict silently timed-out peers (`20 s` steady-state, `30 s` initial join/Auto-TP grace so
     //    cross-map teleport & model-streaming freezes never kick freshly joined Direct LAN/VPN friends;
     //    explicit `PKT_BYE` / `KickPeer` / `PeerRemoved` still disconnect instantaneously).
+    let mut host_timed_out = false;
     let mut i = 0;
     while i < rt.peers.len() {
         let timeout_limit = if now.duration_since(rt.peers[i].joined_at) < PEER_JOIN_GRACE_WINDOW {
@@ -21184,6 +21262,14 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
         };
         if now.duration_since(rt.peers[i].last_rx) > timeout_limit {
             let dead = rt.peers.remove(i);
+            if rt.mode == COOP_MODE_CLIENT
+                && ((rt.host_peer_id != 0 && dead.peer_id == rt.host_peer_id)
+                    || (rt.host_peer_id == 0
+                        && rt.relay_addr.is_none()
+                        && rt.peers.is_empty()))
+            {
+                host_timed_out = true;
+            }
             tracing::info!(
                 "[COOP] Peer timed out: {} {} (id={:#x})",
                 dead.platform.badge(),
@@ -21229,6 +21315,19 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
         } else {
             i += 1;
         }
+    }
+    if host_timed_out {
+        let embedded = teardown_runtime_for_disconnect_locked(
+            &mut rt,
+            &mut actions,
+            "Connection lost — host timed out.",
+        );
+        drop(rt);
+        if let Some(handle) = embedded {
+            handle.stop();
+        }
+        rejoin::note_unexpected_disconnect("Host timed out.");
+        return actions;
     }
 
     // 3. Adaptive latency/crowd-aware `MYCP` v3 TX (`30/25/20 Hz` active, `10 Hz` idle/parked,
@@ -31980,5 +32079,38 @@ mod tests {
             CoopEventKind::ShareWaypoint { pos } => assert_eq!(pos, [100.0, 200.0, 30.0]),
             other => panic!("expected ShareWaypoint, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn last_session_persist_on_direct_host_and_manual_leave_skips_auto_rejoin() {
+        let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let path = std::env::temp_dir().join(format!(
+            "menyoo_last_session_host_{}_{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        rejoin::set_last_session_path_for_test(Some(path.clone()));
+        rejoin::set_auto_rejoin_test_enable(true);
+        cancel_auto_rejoin(false);
+        let _ = leave_lobby();
+
+        let _ = host_lobby_ephemeral("HostSave").expect("host");
+        assert!(path.exists(), "hosting must flush last_session.json immediately");
+        let saved = load_last_session().expect("saved host session");
+        assert_eq!(saved.role, "host");
+        assert_eq!(saved.mode, "direct");
+        assert_eq!(saved.player_name, "HostSave");
+
+        let _ = leave_lobby_and_queue_despawns();
+        assert!(!has_pending_auto_rejoin(), "deliberate Leave must not auto-rejoin");
+        assert!(load_last_session().is_some(), "Leave keeps the crash-recovery record");
+
+        let _ = std::fs::remove_file(&path);
+        rejoin::set_auto_rejoin_test_enable(false);
+        rejoin::set_last_session_path_for_test(None);
+        cancel_auto_rejoin(false);
     }
 }

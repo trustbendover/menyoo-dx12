@@ -7114,7 +7114,17 @@ fn tick_closed_menu_if_due_at(now_ms: u64) -> bool {
             false
         }
     };
-    let coop_live_now = coop::is_active() || coop_connecting;
+    let coop_rejoining = {
+        #[cfg(feature = "coop")]
+        {
+            coop::has_pending_auto_rejoin()
+        }
+        #[cfg(not(feature = "coop"))]
+        {
+            false
+        }
+    };
+    let coop_live_now = coop::is_active() || coop_connecting || coop_rejoining;
     if coop_live_now {
         PREV_COOP_WAS_LIVE.store(true, Ordering::Release);
     }
@@ -7308,7 +7318,20 @@ pub fn record_present_overlay(
             false
         }
     };
-    PREV_COOP_WAS_LIVE.store(coop::is_active() || coop_connecting, Ordering::Release);
+    let coop_rejoining = {
+        #[cfg(feature = "coop")]
+        {
+            coop::has_pending_auto_rejoin()
+        }
+        #[cfg(not(feature = "coop"))]
+        {
+            false
+        }
+    };
+    PREV_COOP_WAS_LIVE.store(
+        coop::is_active() || coop_connecting || coop_rejoining,
+        Ordering::Release,
+    );
     rt.state.tick_animations(now);
     sync_capture_flags(&rt.state);
     LAST_CLOSED_TICK_MS.store(monotonic_ms(), Ordering::Relaxed);
@@ -9727,7 +9750,17 @@ mod tests {
         assert!(!verify_title_pe_multi_anchor(0, &rvas));
 
         // 6. Verify `title_attach_status()` state transitions cleanly (and restore prior state).
+        // CI builds without an embedded RVA map still need a loaded runtime callsite, otherwise
+        // Scanning is reported as Universal Mode.
         let prev_state = TITLE_ATTACH_STATE.load(Ordering::Acquire);
+        let prev_rvas = with_state_mut(|s| {
+            let prev = (s.rvas.loaded, s.rvas.main_tick_callsite);
+            s.rvas.loaded = true;
+            if s.rvas.main_tick_callsite == 0 {
+                s.rvas.main_tick_callsite = 0x100;
+            }
+            prev
+        });
         set_title_attach_scanning(false);
         assert_eq!(title_attach_status(), "Universal Mode (No RVA Map)");
         set_title_attach_scanning(true);
@@ -9745,6 +9778,10 @@ mod tests {
         assert!(title_attach_status().starts_with("PE Found — Hook Blocked"));
         // Restore clean scanning state so other tests remain unaffected.
         set_title_attach_state(prev_state, None);
+        with_state_mut(|s| {
+            s.rvas.loaded = prev_rvas.0;
+            s.rvas.main_tick_callsite = prev_rvas.1;
+        });
 
         // 7. End-to-end `auto_detect_title_image_base` proof for `MEM_PRIVATE` `VirtualAlloc`
         //    with `PAGE_NOACCESS` header page `+0x0000` (no readable MZ!) AND foreign-hooked
