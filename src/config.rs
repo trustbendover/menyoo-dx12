@@ -1505,7 +1505,7 @@ pub struct MenyooConfig {
     pub freecam_down_vk: u8,
     pub freecam_turbo_vk: u8,
     pub freecam_toggle_vk: u8,
-    /// `v4.2.7` Classic Menyoo `F9` Cinematic Free Cam slow-speed key (`0x11` = Ctrl), hotkey (`0x78` = F9),
+    /// `v4.2.7` Classic Menyoo Cinematic Free Cam slow-speed key (`0x11` = Ctrl), hotkey (`0x7A` = F11),
     /// auto-hide HUD & menu toggle (`true`), and `Q/E` Up/Down classic layout (`true`).
     pub freecam_slow_vk: u8,
     pub detached_cam_hotkey_vk: u8,
@@ -1990,7 +1990,7 @@ impl Default for MenyooConfig {
             freecam_turbo_vk: 0x10,  // Shift
             freecam_toggle_vk: 0x00, // None
             freecam_slow_vk: 0x11,   // Ctrl
-            detached_cam_hotkey_vk: 0x78, // F9
+            detached_cam_hotkey_vk: 0x7A, // F11 (avoids Vodka F9 FPS / F10 settings)
             freecam_auto_hide_hud: true,
             detached_cam_qe_ud: true,
             detached_cam_pad_combo: 0, // Off (opt-in; enable RB+Left / RB+Right / LB+Right in Controls)
@@ -6838,7 +6838,7 @@ mod tests {
     #[test]
     fn v427_freecam_config_and_startup_preset_day_cycle_speed_roundtrip() {
         let mut cfg = MenyooConfig::default();
-        assert_eq!(cfg.detached_cam_hotkey_vk, 0x78); // F9
+        assert_eq!(cfg.detached_cam_hotkey_vk, 0x7A); // F11
         assert_eq!(cfg.freecam_slow_vk, 0x11); // Ctrl
         assert!(cfg.freecam_auto_hide_hud);
         assert!(cfg.detached_cam_qe_ud);
@@ -6937,10 +6937,11 @@ mod tests {
 
     #[test]
     fn v432_f9_disable_waypoint_pad_and_disable_pad_shortcuts_config_roundtrip() {
-        // 1. Disabling F9 (detached_cam_hotkey_vk = 0) persists across format_ini -> parse_ini
-        //    and accepts all section + value aliases without falling back to VK_F9 (0x78).
+        // 1. Disabling the Spooner / Free Cam hotkey (detached_cam_hotkey_vk = 0) persists across
+        //    format_ini -> parse_ini and accepts all section + value aliases without falling back
+        //    to the default VK_F11 (0x7A). Existing INI files that still store F9 keep F9.
         let mut cfg = MenyooConfig::default();
-        assert_eq!(cfg.detached_cam_hotkey_vk, 0x78);
+        assert_eq!(cfg.detached_cam_hotkey_vk, 0x7A);
         assert_eq!(cfg.waypoint_pad_combo, 0);
         assert!(!cfg.disable_pad_shortcuts);
 
@@ -6973,6 +6974,15 @@ mod tests {
         assert_eq!(parse_vk_any("Disabled"), Some(0));
         assert_eq!(parse_vk_any("False"), Some(0));
         assert_eq!(parse_vk_any("0x00"), Some(0));
+        // Existing users who already saved F9 keep that bind after the F11 default change.
+        assert_eq!(
+            MenyooConfig::parse_ini("[freecam]\ndetached_cam_hotkey = F9\n").detached_cam_hotkey_vk,
+            0x78
+        );
+        assert_eq!(
+            MenyooConfig::parse_ini("[freecam]\n").detached_cam_hotkey_vk,
+            0x7A
+        );
 
         // 2. Waypoint controller combo round-trips across all 4 presets & aliases.
         for (preset, token) in [(0u8, "off"), (1, "rb_up"), (2, "lb_down"), (3, "rb_down")] {

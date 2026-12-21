@@ -126,6 +126,27 @@ impl MenyooState {
 
                 // 1-Click Hosting: Host Story Co-Op (2P/4P) & Host Free Roam (when live -> Copy Invite Code + Leave Session).
                 if st.mode == crate::coop::COOP_MODE_OFF {
+                    if crate::coop::has_pending_auto_rejoin() {
+                        items.push(
+                            MenuItem::option(
+                                "Cancel Rejoin",
+                                Action::CoopCancelAutoRejoin,
+                                "Stops automatic reconnect attempts and stays offline.",
+                                true,
+                            )
+                            .with_tag(format!("{}/6", crate::coop::auto_rejoin_attempts().max(1))),
+                        );
+                    } else if let Some(tag) = crate::coop::last_session_menu_tag() {
+                        items.push(
+                            MenuItem::option(
+                                "Rejoin Previous Session",
+                                Action::CoopRejoinPreviousSession,
+                                "Rejoins the last Co-Op lobby saved before a crash or disconnect.",
+                                true,
+                            )
+                            .with_tag(truncate_menu_label(&tag, 18)),
+                        );
+                    }
                     let story_p = if self.cfg.coop_story_party_size >= 4 { 4 } else { 2 };
                     let priv_lbl = if self.cfg.coop_lobby_public { "Public" } else { "Private" };
                     let story_tag = if crate::coop::room_password_is_set() {
@@ -267,6 +288,56 @@ impl MenyooState {
                     "Display name, privacy, PvP, traffic/NPCs, HUD, chat & network.",
                     true,
                 ));
+                items.push(MenuItem::submenu(
+                    "Co-Op Heists",
+                    SubmenuId::CoopHeists,
+                    "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.",
+                    true,
+                ));
+            }
+
+            SubmenuId::CoopHeists => {
+                let host = crate::coop::is_world_sync_authority() || crate::coop::status().mode == crate::coop::COOP_MODE_HOST;
+                let live = crate::coop::is_active();
+                items.push(MenuItem::sep("---Co-Op Heists---"));
+                items.push(MenuItem::toggle(
+                    "Dynamic Heist Director",
+                    crate::coop::director_enabled(),
+                    Action::CoopToggleHeistDirector,
+                    "Host auto-starts a heist on the chosen interval while the session is live.",
+                    live && host,
+                ));
+                items.push(MenuItem::slider(
+                    "Director Interval",
+                    format!("{} min", crate::coop::director_interval_min()),
+                    Action::CoopCycleHeistInterval,
+                    "How often the Director offers the next heist: 5, 8, or 12 minutes.",
+                    live && host,
+                ));
+                let snap = crate::coop::current_heist_snapshot();
+                if snap.phase != 0 {
+                    items.push(MenuItem::tag(
+                        "Active Heist",
+                        crate::coop::heist_kind_name(snap.kind).to_owned(),
+                        "Live heist type, phase, and shared GPS objective.",
+                        true,
+                    ));
+                }
+                for (label, kind, desc) in [
+                    ("Start Armored Convoy", crate::coop::HEIST_KIND_CONVOY, "Ambush the money truck, grab the loot, and reach the drop-off."),
+                    ("Start Vault / Stash Raid", crate::coop::HEIST_KIND_VAULT, "Clear the stash, crack it together, then escape to the drop-off."),
+                    ("Start Exotic Car Heist", crate::coop::HEIST_KIND_CAR, "Steal the guarded exotic and deliver it with as little damage as possible."),
+                    ("Start Contraband Drop", crate::coop::HEIST_KIND_DROP, "Hold the drop zone, grab the crates, and escape to the drop-off."),
+                    ("Start Random Heist", crate::coop::HEIST_KIND_RANDOM, "Director picks one of the four heist types at a safe distance."),
+                ] {
+                    items.push(MenuItem::option(label, Action::CoopStartHeist(kind), desc, live && host));
+                }
+                items.push(MenuItem::option(
+                    "Abort / Clean Up Active Heist",
+                    Action::CoopAbortHeist,
+                    "Stops the active heist and removes its spawned vehicles and guards.",
+                    live && host && crate::coop::heist_is_active(),
+                ));
             }
 
             SubmenuId::CoopPlayers => {
@@ -365,6 +436,12 @@ impl MenyooState {
                     "Teleport to Friend",
                     Action::CoopTeleportToPeer,
                     "Warps beside your friend! Walk up & press F / Y / Triangle to ride!",
+                    true,
+                ));
+                items.push(MenuItem::option(
+                    "Share My Waypoint",
+                    Action::CoopShareWaypoint,
+                    "Sends your pause-map waypoint so friends get the same GPS pin.",
                     true,
                 ));
                 let ride_row = MenuItem::option(
@@ -565,6 +642,13 @@ impl MenyooState {
                     st.shared_wanted,
                     Action::CoopToggleSharedWanted,
                     "Shares police wanted stars across all players in Free-Roam & Story Co-Op.",
+                    true,
+                ));
+                items.push(MenuItem::toggle(
+                    "Story Wanted Sync",
+                    crate::coop::story_wanted_sync_enabled(),
+                    Action::CoopToggleStoryWantedSync,
+                    "Story guests follow Host wanted stars. Free-Roam stays independent by default.",
                     true,
                 ));
                 items.push(MenuItem::toggle(
@@ -1820,6 +1904,36 @@ impl MenyooState {
                     }
                 }
             }
+            Action::CoopRejoinPreviousSession => {
+                if crate::coop::start_rejoin_previous_session_async() {
+                    self.push_toast(
+                        "Online Co-Op",
+                        "Rejoining",
+                        "Rejoining the previous session…",
+                        Duration::from_secs(4),
+                        true,
+                    );
+                } else {
+                    sound::play(MenuSound::Error);
+                    self.push_toast(
+                        "Online Co-Op",
+                        "Rejoin Unavailable",
+                        "No previous session is saved, or a connect is already running.",
+                        Duration::from_secs(4),
+                        false,
+                    );
+                }
+            }
+            Action::CoopCancelAutoRejoin => {
+                crate::coop::cancel_auto_rejoin(true);
+                self.push_toast(
+                    "Online Co-Op",
+                    "Rejoin Cancelled",
+                    "Automatic reconnect stopped.",
+                    Duration::from_secs(3),
+                    false,
+                );
+            }
             Action::CoopLeaveLobby => {
                 self.coop_selected_peer_id = None;
                 crate::coop::set_local_typing(false);
@@ -2656,6 +2770,64 @@ impl MenyooState {
                     false,
                 );
             }
+            Action::CoopToggleHeistDirector => {
+                let next = !crate::coop::director_enabled();
+                crate::coop::set_director_enabled(next);
+                self.push_toast(
+                    "Co-Op Heists",
+                    if next { "Director On" } else { "Director Off" },
+                    if next {
+                        "Dynamic Heist Director will offer the next job on the interval."
+                    } else {
+                        "Dynamic Heist Director stopped. Manual starts still work."
+                    },
+                    Duration::from_secs(3),
+                    true,
+                );
+            }
+            Action::CoopCycleHeistInterval => {
+                let mins = crate::coop::cycle_director_interval();
+                self.push_toast(
+                    "Co-Op Heists",
+                    "Director Interval",
+                    &format!("Next automatic heist offer every {mins} minutes."),
+                    Duration::from_secs(3),
+                    true,
+                );
+            }
+            Action::CoopStartHeist(kind) => {
+                let pos = self.world.player_xyz.unwrap_or([120.0, -200.0, 30.0]);
+                if crate::coop::start_heist(kind, &[pos], vec![]) {
+                    let snap = crate::coop::current_heist_snapshot();
+                    let _ = hook::enqueue(MainThreadCmd::SetNewWaypoint(snap.target_pos));
+                    self.push_toast(
+                        "Co-Op Heists",
+                        crate::coop::heist_kind_name(snap.kind),
+                        "Heist marked on GPS. Reach the site with your crew.",
+                        Duration::from_secs(4),
+                        true,
+                    );
+                } else {
+                    sound::play(MenuSound::Error);
+                    self.push_toast(
+                        "Co-Op Heists",
+                        "Cannot Start",
+                        "Host a live session and finish or abort the current heist first.",
+                        Duration::from_secs(4),
+                        false,
+                    );
+                }
+            }
+            Action::CoopAbortHeist => {
+                let _ = crate::coop::abort_heist();
+                self.push_toast(
+                    "Co-Op Heists",
+                    "Heist Aborted",
+                    "Active heist cleaned up.",
+                    Duration::from_secs(3),
+                    true,
+                );
+            }
             Action::CoopStartStreetRace => {
                 if !hook::enqueue(MainThreadCmd::CoopStartStreetRace) {
                     if let (Some(p), Some(wp)) = (self.world.player_xyz, self.world.waypoint_xyz) {
@@ -2736,6 +2908,38 @@ impl MenyooState {
                 }
                 let _ = hook::enqueue(MainThreadCmd::CoopBoardFriendsCar { peer_id });
             }
+            Action::CoopShareWaypoint => {
+                let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
+                if let Some((wp, _)) = trainer::read_active_waypoint_user_only(base, &self.rvas) {
+                    if crate::coop::send_share_waypoint(wp) {
+                        self.push_toast(
+                            "Online Co-Op",
+                            "Waypoint Shared",
+                            "Friends will receive your current GPS pin.",
+                            Duration::from_secs(3),
+                            true,
+                        );
+                    } else {
+                        sound::play(MenuSound::Error);
+                        self.push_toast(
+                            "Online Co-Op",
+                            "Share Failed",
+                            "Host or join a session, then set a waypoint before sharing.",
+                            Duration::from_secs(3),
+                            false,
+                        );
+                    }
+                } else {
+                    sound::play(MenuSound::Error);
+                    self.push_toast(
+                        "Online Co-Op",
+                        "No Waypoint",
+                        "Set a pause-map waypoint first, then share it with friends.",
+                        Duration::from_secs(3),
+                        false,
+                    );
+                }
+            }
             Action::CoopAcceptTeleportInvite => {
                 if let Some((inv_name, pos)) = crate::coop::last_teleport_invite() {
                     let target = [pos[0] + 2.0, pos[1], pos[2] + 0.4];
@@ -2749,6 +2953,15 @@ impl MenyooState {
                         &format!("Warped right beside {inv_name}!"),
                         Duration::from_secs(3),
                         true,
+                    );
+                } else {
+                    sound::play(MenuSound::Error);
+                    self.push_toast(
+                        "Online Co-Op",
+                        "No Invite",
+                        "No pending teleport invite. Ask a friend to Send Teleport Invite.",
+                        Duration::from_secs(3),
+                        false,
                     );
                 }
             }

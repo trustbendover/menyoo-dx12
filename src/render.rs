@@ -3870,6 +3870,7 @@ fn detect_menu_icon(item: &MenuItem, current_sub: SubmenuId) -> Option<MenuIcon>
             | SubmenuId::CoopOnline
             | SubmenuId::CoopPublicLobbies
             | SubmenuId::CoopParty
+            | SubmenuId::CoopHeists
             | SubmenuId::CoopPlayers
             | SubmenuId::CoopSessionSettings
             | SubmenuId::CoopHudChat
@@ -4793,6 +4794,15 @@ impl MenyooRenderer {
             if super::coop::should_draw_party_hud() {
                 coop_pills_bottom_y = self.draw_coop_party_hud_snapshot(&hud.party_hud, &state.cfg);
                 self.canvas.commit_dirty_region();
+            }
+            #[cfg(feature = "coop")]
+            {
+                let local = state.world.player_xyz.unwrap_or([0.0; 3]);
+                let heist = super::coop::heist_hud_snapshot(local);
+                if heist.active {
+                    self.draw_coop_heist_hud(&heist, &state.cfg);
+                    self.canvas.commit_dirty_region();
+                }
             }
         }
 
@@ -7527,7 +7537,7 @@ impl MenyooRenderer {
     /// Cheeky Session Status Counter HUD badge (opt-in inside Misc -> Studio Presets!).
     fn draw_uptime_badge(&mut self, state: &MenyooState, phase: f32) {
         let messages = [
-            "MENYOO DX12 FOR GTA  |  PURE RUST OVERLAY",
+            "MENYOO VI: BEN DOVER EDITION  |  PURE RUST OVERLAY",
             "DIRECTX 12 SWAPCHAIN OVERLAY  |  PRESS F7 TO TOGGLE",
             "0.00ms GPU OVERHEAD WHEN CLOSED  |  16 BUILT-IN THEMES",
             "3D OBJECT SPOONER  •  18 FUN GUNS  •  SCHEMA v12.0",
@@ -7575,7 +7585,7 @@ impl MenyooRenderer {
             let text = if is_live {
                 format!("{:.1} FPS  ({:.1} ms)", snap.fps, snap.frame_ms)
             } else {
-                "MENYOO DX12  •  READY".to_owned()
+                "BEN DOVER EDITION  •  READY".to_owned()
             };
             let (w, h) = if is_live {
                 self.text.measure_volatile(&text, MenuFont::Impact, 26, true)
@@ -8336,11 +8346,13 @@ impl MenyooRenderer {
             return self.draw_coop_nametag_list_animated(tags, cfg, phase);
         }
         let sx = (lw as f32) / (CANVAS_W as f32);
+        let sy = 1.0f32;
         let scaled: Vec<super::coop::CoopNametag> = tags
             .iter()
             .cloned()
             .map(|mut t| {
                 t.screen_x *= sx;
+                t.screen_y *= sy;
                 t
             })
             .collect();
@@ -8368,7 +8380,14 @@ impl MenyooRenderer {
         let cw = self.canvas.logical_w() as i32;
         let cw_f = cw as f32;
         let mut drawn_keys = Vec::with_capacity(tags.len());
-        for tag in tags {
+        let mut occupied: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(tags.len());
+        let mut ordered: Vec<&super::coop::CoopNametag> = tags.iter().collect();
+        ordered.sort_by(|a, b| {
+            b.distance_m
+                .partial_cmp(&a.distance_m)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for tag in ordered {
             if !tag.screen_x.is_finite()
                 || !tag.screen_y.is_finite()
                 || tag.screen_x < -40.0
@@ -8393,6 +8412,12 @@ impl MenyooRenderer {
             } else {
                 (1.0 - ((dist_m - 80.0) / 220.0) * 0.45).clamp(0.55, 1.0)
             };
+            let occ_alpha = if tag.occlusion_alpha.is_finite() {
+                tag.occlusion_alpha.clamp(0.18, 1.0)
+            } else {
+                1.0
+            };
+            let dist_alpha = dist_alpha * occ_alpha;
             let hp_pct = if tag.is_dead { 0 } else { tag.health_pct.min(100) };
             let armor_pct = if tag.is_dead { 0 } else { tag.armor_pct.min(100) };
             let show_armor = armor_pct > 0 && hp_pct > 0;
@@ -8415,6 +8440,13 @@ impl MenyooRenderer {
                 ""
             };
             let passive_badge = if tag.is_passive { " [PASSIVE]" } else { "" };
+            let veh_icon = match tag.veh_type_icon {
+                super::coop::VEH_TYPE_ICON_BIKE => " Bike",
+                super::coop::VEH_TYPE_ICON_BOAT => " Boat",
+                super::coop::VEH_TYPE_ICON_HELI => " Heli",
+                super::coop::VEH_TYPE_ICON_PLANE => " Plane",
+                _ => "",
+            };
             let role_badge = if tag.in_vehicle {
                 if tag.seat_idx >= 1 {
                     " [PSG]"
@@ -8439,7 +8471,7 @@ impl MenyooRenderer {
                 String::new()
             };
             let caption = format!(
-                "{host_prefix}{clean_lbl}{partner_badge}{passive_badge}{role_badge}{typing_badge}{wanted_badge}  {dist_m:.0}m"
+                "{host_prefix}{clean_lbl}{partner_badge}{passive_badge}{role_badge}{veh_icon}{typing_badge}{wanted_badge}  {dist_m:.0}m"
             );
             let font_px = if dist_m > 180.0 { 13 } else { 14 };
             let (tw, th) = self.text.measure_volatile(&caption, MenuFont::Arial, font_px, true);
@@ -8449,7 +8481,17 @@ impl MenyooRenderer {
             let cy = tag.screen_y.round() as i32;
             let px = (cx - pill_w / 2).clamp(8, cw - pill_w - 8);
             // Leave 14px bottom margin so the downward chevron at `py + pill_h + 4` never clips.
-            let py = (cy - pill_h - 6).clamp(8, CANVAS_H as i32 - pill_h - 14);
+            let mut py = (cy - pill_h - 6).clamp(8, CANVAS_H as i32 - pill_h - 14);
+            for _ in 0..6 {
+                let overlap = occupied.iter().any(|&(ox, oy, ow, oh)| {
+                    px < ox + ow + 4 && px + pill_w + 4 > ox && py < oy + oh + 3 && py + pill_h + 3 > oy
+                });
+                if !overlap {
+                    break;
+                }
+                py = (py - (pill_h + 4)).max(8);
+            }
+            occupied.push((px, py, pill_w, pill_h));
             let r = 9.0f32.min((pill_h as f32) * 0.45);
 
             // Unified peer identity color matching minimap blips, [Z] player list & feed!
@@ -8877,6 +8919,53 @@ impl MenyooRenderer {
             cur_y += line_h + gap;
         }
         Some(top_y)
+    }
+
+    /// Compact GTA Online-style Co-Op Heist objective pill.
+    #[cfg(feature = "coop")]
+    fn draw_coop_heist_hud(&mut self, snap: &super::coop::HeistHudSnapshot, cfg: &super::config::MenyooConfig) {
+        let accent = Rgba::new(cfg.accent.r, cfg.accent.g, cfg.accent.b, 235);
+        let line = if snap.cracking {
+            format!(
+                "{}  ·  {}  ·  {}%  ·  {:.0}m  ·  ${}",
+                snap.title, snap.objective, snap.progress_pct, snap.distance_m, snap.loot_value
+            )
+        } else {
+            format!(
+                "{}  ·  {}  ·  {:.0}m  ·  ${}",
+                snap.title, snap.objective, snap.distance_m, snap.loot_value
+            )
+        };
+        let (tw, th) = self.text.measure_volatile(&line, MenuFont::Arial, 15, true);
+        let bw = (tw + 36).clamp(280, 760);
+        let bh = if snap.cracking { 52 } else { 36 };
+        let bx = ((self.canvas.logical_w() as i32 - bw) / 2).max(8);
+        let by = 96i32;
+        self.canvas
+            .fill_rounded_rect(bx, by, bw, bh, 10.0, Rgba::new(10, 14, 24, 220));
+        self.canvas
+            .stroke_rounded_rect(bx, by, bw, bh, 10.0, 10.0, 10.0, 10.0, 1.5, accent);
+        let shown = fit_text_ellipsis(&mut self.text, &line, MenuFont::Arial, 15, true, bw - 24);
+        self.text.draw_volatile(
+            &mut self.canvas,
+            &shown,
+            bx + 12,
+            by + 8,
+            MenuFont::Arial,
+            15,
+            true,
+            Rgba::new(248, 252, 255, 255),
+            Some((Rgba::new(0, 0, 0, 185), 1)),
+        );
+        if snap.cracking {
+            let bar_w = bw - 24;
+            let fill = (bar_w * i32::from(snap.progress_pct.min(100))) / 100;
+            self.canvas
+                .fill_rect(bx + 12, by + 34, bar_w, 8, Rgba::new(30, 36, 48, 230));
+            self.canvas
+                .fill_rect(bx + 12, by + 34, fill.max(0), 8, accent);
+        }
+        let _ = th;
     }
 
     /// Draws the Multiplayer Party Modes & Story Co-Op live HUD (Race countdown/standings,

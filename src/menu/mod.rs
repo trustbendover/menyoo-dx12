@@ -391,6 +391,7 @@ fn fav_source_tag(sub: SubmenuId) -> &'static str {
         | SubmenuId::CoopHudChat
         | SubmenuId::CoopAdvancedNet => "Co-Op",
         SubmenuId::CoopParty => "Party",
+        SubmenuId::CoopHeists => "Co-Op",
         _ => "Menu",
     }
 }
@@ -756,7 +757,7 @@ impl LiveBridge {
             fc_toggle_vk: AtomicU32::new(0x00),
             fc_slow_vk: AtomicU8::new(0x11),
             detached_cam_qe_ud: AtomicBool::new(true),
-            detached_cam_hotkey_vk: AtomicU8::new(0x78),
+            detached_cam_hotkey_vk: AtomicU8::new(0x7A),
             detached_cam_pad_combo: AtomicU8::new(0),
             waypoint_pad_combo: AtomicU8::new(0),
             awaiting_rebind: AtomicBool::new(false),
@@ -1079,6 +1080,7 @@ pub enum SubmenuId {
     CoopOnline,
     CoopPublicLobbies,
     CoopParty,
+    CoopHeists,
     VipNightlifeHub,
     WalkStyles,
     // v3.5.0 Wave 4: Classic Menyoo Clean Menu Organizational Hubs & Child Submenus
@@ -1201,6 +1203,7 @@ impl SubmenuId {
             Self::CoopOnline => Some("coop_online"),
             Self::CoopPublicLobbies => Some("coop_public_lobbies"),
             Self::CoopParty => Some("coop_party"),
+            Self::CoopHeists => Some("coop_heists"),
             Self::VipNightlifeHub => Some("vip_nightlife_hub"),
             Self::WalkStyles => Some("walk_styles"),
             Self::WorldOptions => Some("world_options"),
@@ -1326,6 +1329,7 @@ impl SubmenuId {
             "coop_online" => Some(Self::CoopOnline),
             "coop_public_lobbies" => Some(Self::CoopPublicLobbies),
             "coop_party" => Some(Self::CoopParty),
+            "coop_heists" => Some(Self::CoopHeists),
             "vip_nightlife_hub" => Some(Self::VipNightlifeHub),
             "walk_styles" => Some(Self::WalkStyles),
             "world_options" => Some(Self::WorldOptions),
@@ -2517,6 +2521,9 @@ pub enum Action {
     CoopSendQuickChat(usize),
     CoopSendTeleportInvite,
     CoopAcceptTeleportInvite,
+    CoopShareWaypoint,
+    CoopRejoinPreviousSession,
+    CoopCancelAutoRejoin,
     // Wave B v3.3.0 Multiplayer v4 actions
     CoopCreateRoom,
     CoopStartLocalRelayAndRoom,
@@ -2540,6 +2547,10 @@ pub enum Action {
     CoopStopStreetRace,
     CoopStartInfectedTag,
     CoopStopInfectedTag,
+    CoopToggleHeistDirector,
+    CoopCycleHeistInterval,
+    CoopStartHeist(u8),
+    CoopAbortHeist,
     CoopSyncSpoonerMap,
     CoopBoardFriendsCar(u32),
     // Wave 10 Community Part 2 (Schema v23 verified RE features)
@@ -8206,6 +8217,7 @@ impl MenyooState {
             SubmenuId::CoopHudChat,
             SubmenuId::CoopAdvancedNet,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::Settings,
             SubmenuId::SettingsInput,
             SubmenuId::SettingsAppearance,
@@ -8327,6 +8339,7 @@ impl MenyooState {
             SubmenuId::CoopAdvancedNet,
             #[cfg(feature = "coop")]
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::VipNightlifeHub,
         ];
         #[cfg(not(feature = "coop-standalone"))]
@@ -9995,6 +10008,7 @@ impl MenyooState {
                         | SubmenuId::CoopPublicLobbies
                         | SubmenuId::CoopPlayers
                         | SubmenuId::CoopParty
+                | SubmenuId::CoopHeists
                 );
                 if has_live_hud
                     || sub_shows_world
@@ -10225,7 +10239,7 @@ impl MenyooState {
             self.push_toast(
                 "",
                 "",
-                "Menyoo DX12 Overlay — Pure-Rust DirectX 12 Mod Menu",
+                "Menyoo VI: Ben Dover Edition — Pure-Rust DirectX 12 Mod Menu",
                 Duration::from_secs(7),
                 true,
             );
@@ -11224,18 +11238,7 @@ impl MenyooState {
     pub fn submenu_title_for(&self, sub: SubmenuId) -> String {
         match sub {
             SubmenuId::MainMenu => {
-                #[cfg(feature = "coop-standalone")]
-                {
-                    concat!("MENYOO ONLINE v", env!("CARGO_PKG_VERSION")).into()
-                }
-                #[cfg(not(feature = "coop"))]
-                {
-                    concat!("MENYOO TRAINER v", env!("CARGO_PKG_VERSION")).into()
-                }
-                #[cfg(all(feature = "coop", not(feature = "coop-standalone")))]
-                {
-                    concat!("MENYOO v", env!("CARGO_PKG_VERSION")).into()
-                }
+                "Menyoo VI: Ben Dover Edition".into()
             }
             SubmenuId::Favourites => "Favourites".into(),
             SubmenuId::Players => players_submenu_title(crate::is_proxy_mode(), hook::is_installed()).into(),
@@ -11354,6 +11357,7 @@ impl MenyooState {
             SubmenuId::CoopHudChat => "HUD & Chat".into(),
             SubmenuId::CoopAdvancedNet => "Advanced Network".into(),
             SubmenuId::CoopParty => "Party Modes".into(),
+            SubmenuId::CoopHeists => "Co-Op Heists".into(),
             SubmenuId::VipNightlifeHub => "Nightlife & Party".into(),
             SubmenuId::PluginCustom(id) => {
                 crate::plugins::submenu_title(id).unwrap_or_else(|| "Plugin Menu".into())
@@ -12157,6 +12161,7 @@ impl MenyooState {
                 | SubmenuId::CoopPublicLobbies
                 | SubmenuId::CoopPlayers
                 | SubmenuId::CoopParty
+                | SubmenuId::CoopHeists
                 | SubmenuId::CoopSessionSettings
                 | SubmenuId::CoopHudChat
                 | SubmenuId::CoopAdvancedNet
@@ -12211,6 +12216,9 @@ impl MenyooState {
             | Action::CoopSendQuickChat(_)
             | Action::CoopSendTeleportInvite
             | Action::CoopAcceptTeleportInvite
+            | Action::CoopShareWaypoint
+            | Action::CoopRejoinPreviousSession
+            | Action::CoopCancelAutoRejoin
             | Action::CoopCreateRoom
             | Action::CoopStartLocalRelayAndRoom
             | Action::CoopCopyRoomCode
@@ -12236,6 +12244,10 @@ impl MenyooState {
             | Action::CoopStopStreetRace
             | Action::CoopStartInfectedTag
             | Action::CoopStopInfectedTag
+            | Action::CoopToggleHeistDirector
+            | Action::CoopCycleHeistInterval
+            | Action::CoopStartHeist(_)
+            | Action::CoopAbortHeist
             | Action::CoopSyncSpoonerMap
             | Action::CoopBoardFriendsCar(_)
             | Action::CoopToggleProximityTrafficSync
@@ -21249,7 +21261,7 @@ impl MenyooState {
                 self.push_toast(
                     "Free Cam / Spooner Hotkey",
                     "Disabled",
-                    "Disabled F9 Free Cam / Spooner hotkey (saved; F9 now passes straight to the game).",
+                    "Disabled Free Cam / Spooner hotkey (saved; the key now passes straight to the game).",
                     Duration::from_secs(3),
                     false,
                 );
@@ -21367,7 +21379,7 @@ impl MenyooState {
                 self.cfg.freecam_turbo_vk = 0x10;
                 self.cfg.freecam_toggle_vk = 0x00;
                 self.cfg.freecam_slow_vk = 0x11;
-                self.cfg.detached_cam_hotkey_vk = 0x78;
+                self.cfg.detached_cam_hotkey_vk = 0x7A;
                 self.cfg.freecam_auto_hide_hud = true;
                 self.cfg.detached_cam_qe_ud = true;
                 self.pending_rebind = None;
@@ -21624,16 +21636,16 @@ impl MenyooState {
                 }
                 let (sub, body) = if self.cfg.f9_mode == 0 {
                     (
-                        "Object Spooner (Classic F9)",
-                        "F9 now opens Classic Object Spooner Camera (LMB drag, RMB props, F menu).",
+                        "Object Spooner (Classic)",
+                        "Spooner hotkey now opens Classic Object Spooner Camera (LMB drag, RMB props, F menu).",
                     )
                 } else {
                     (
                         "Cinematic Free Cam",
-                        "F9 now opens HUD-free Cinematic Free Cam for photography & filming.",
+                        "Spooner hotkey now opens HUD-free Cinematic Free Cam for photography & filming.",
                     )
                 };
-                self.push_toast("F9 Keybind Mode", sub, body, Duration::from_secs(3), true);
+                self.push_toast("Spooner Keybind Mode", sub, body, Duration::from_secs(3), true);
             }
             Action::ToggleSpoonerCam => {
                 let enabling = !hook::is_spooner_cam_active();
@@ -24423,9 +24435,16 @@ impl MenyooState {
             | Action::CoopStopStreetRace
             | Action::CoopStartInfectedTag
             | Action::CoopStopInfectedTag
+            | Action::CoopToggleHeistDirector
+            | Action::CoopCycleHeistInterval
+            | Action::CoopStartHeist(_)
+            | Action::CoopAbortHeist
             | Action::CoopSyncSpoonerMap
             | Action::CoopBoardFriendsCar(_)
             | Action::CoopAcceptTeleportInvite
+            | Action::CoopShareWaypoint
+            | Action::CoopRejoinPreviousSession
+            | Action::CoopCancelAutoRejoin
             | Action::CoopToggleProximityTrafficSync
             | Action::CoopAdjustNpcSyncCap
             | Action::CoopPasteAndJoinClipboard
@@ -27267,6 +27286,7 @@ mod tests {
             SubmenuId::CoopOnline,
             SubmenuId::CoopPublicLobbies,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::VipNightlifeHub,
             SubmenuId::WorldOptions,
             SubmenuId::WorldPopulation,
@@ -27298,9 +27318,10 @@ mod tests {
         for sub in all_subs {
             s.current_sub = sub;
             let title = s.current_title();
+            let title_limit = if sub == SubmenuId::MainMenu { 29 } else { 28 };
             assert!(
-                title.chars().count() <= 28,
-                "submenu {:?} title too wide ({} chars > 28): {:?}",
+                title.chars().count() <= title_limit,
+                "submenu {:?} title too wide ({} chars > {title_limit}): {:?}",
                 sub,
                 title.chars().count(),
                 title
@@ -28006,16 +28027,15 @@ mod tests {
 
         // 1. Main Menu shows version badge in title & Settings -> About & Community has Join Discord!
         s.current_sub = SubmenuId::MainMenu;
-        let expected_ver = concat!("v", env!("CARGO_PKG_VERSION"));
-        assert!(
-            s.current_title().contains(expected_ver),
-            "MainMenu title should show version badge: {}",
-            s.current_title()
-        );
+        assert_eq!(s.current_title(), "Menyoo VI: Ben Dover Edition");
         s.current_sub = SubmenuId::SettingsAbout;
         let about_items = s.build_items();
+        let expected_ver = concat!("v", env!("CARGO_PKG_VERSION"));
         assert!(about_items.iter().any(|it| it.label == "Join Discord"));
-        assert!(about_items.iter().any(|it| it.label == "Menyoo Version"));
+        assert!(about_items.iter().any(|it| {
+            it.label == "Menyoo Version"
+                && matches!(&it.right, ItemRight::Tag(tag) if tag.contains(expected_ver))
+        }));
         s.toasts.clear();
         s.execute(Action::OpenDiscordInvite, 0);
         assert!(s.toasts.iter().any(|t| t.body.contains(DISCORD_INVITE_URL)));
@@ -28800,6 +28820,22 @@ mod tests {
         assert_eq!(s.cfg.coop_lobby_name, "Drift & Cruise");
         assert_eq!(crate::coop::lobby_name(), "Drift & Cruise");
 
+        // Crash-recovery: Online shows Rejoin Previous Session when a saved lobby exists.
+        let rejoin_path = dir.join("last_session.json");
+        crate::coop::rejoin_test_write_last_session(&rejoin_path, "K7M-9P2");
+        s.current_sub = SubmenuId::CoopOnline;
+        let online_items = s.build_items();
+        assert!(
+            online_items.iter().any(|it| {
+                it.label == "Rejoin Previous Session"
+                    && matches!(it.action, Action::CoopRejoinPreviousSession)
+                    && it.description.chars().count() <= 92
+            }),
+            "Online menu must show Rejoin Previous Session after a saved session"
+        );
+        let _ = std::fs::remove_file(&rejoin_path);
+        crate::coop::rejoin_test_clear_last_session();
+
         // 4. Public & LAN Lobbies Browser builds cleanly with <= 28-char title & <= 92-char descs!
         s.current_sub = SubmenuId::CoopPublicLobbies;
         assert_eq!(s.current_title(), "Public & LAN Lobbies");
@@ -29465,6 +29501,7 @@ mod tests {
             SubmenuId::CoopPublicLobbies,
             SubmenuId::CoopPlayers,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::CoopSessionSettings,
             SubmenuId::CoopHudChat,
             SubmenuId::CoopAdvancedNet,
@@ -29557,13 +29594,14 @@ mod tests {
         s.global_search_active = false;
 
         // 2. Every pruned classic hub stays razor-sharp within its max actionable row budget!
+        crate::coop::rejoin_test_isolate_empty_last_session();
         let hub_budgets: &[(SubmenuId, usize)] = &[
             (SubmenuId::MainMenu, 12),
             (SubmenuId::PlayerOptions, 19),
             (SubmenuId::VehicleOptions, 14),
             (SubmenuId::WeaponOptions, 14),
             (SubmenuId::WorldOptions, 12),
-            (SubmenuId::CoopOnline, 8),
+            (SubmenuId::CoopOnline, 9),
             (SubmenuId::CameraVisuals, 22),
             (SubmenuId::PluginsAndScripts, 5),
             (SubmenuId::Settings, 15),
@@ -29741,7 +29779,7 @@ mod tests {
             vec!["Online", "Settings"],
             "Menyoo Online standalone must expose ONLY Online and Settings"
         );
-        assert!(s.current_title().starts_with("MENYOO ONLINE"));
+        assert!(s.current_title().starts_with("Menyoo VI: Ben Dover Edition"));
 
         // BFS from MainMenu must NEVER reach any solo trainer cheat submenu!
         let mut visited: Vec<SubmenuId> = vec![SubmenuId::MainMenu];
@@ -30382,6 +30420,7 @@ mod tests {
             SubmenuId::CoopOnline,
             SubmenuId::CoopPublicLobbies,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::VipNightlifeHub,
             SubmenuId::WalkStyles,
             SubmenuId::WorldOptions,
@@ -30506,6 +30545,7 @@ mod tests {
                 | SubmenuId::CoopOnline
                 | SubmenuId::CoopPublicLobbies
                 | SubmenuId::CoopParty
+                | SubmenuId::CoopHeists
                 | SubmenuId::VipNightlifeHub
                 | SubmenuId::WalkStyles
                 | SubmenuId::WorldOptions
@@ -30578,7 +30618,8 @@ mod tests {
                 s.current_op = 0;
                 let title = s.current_title();
                 assert!(!title.trim().is_empty(), "{sub:?} (dev={dev_mode}) has empty title");
-                if title.chars().count() > 28 {
+                let title_limit = if sub == SubmenuId::MainMenu { 29 } else { 28 };
+                if title.chars().count() > title_limit {
                     title_violations.push(format!("{sub:?}: {title:?} ({} chars)", title.chars().count()));
                 }
                 let items = s.build_items_for(sub);
@@ -30632,7 +30673,7 @@ mod tests {
         }
         assert!(
             title_violations.is_empty(),
-            "Submenu titles exceeding 28 chars:\n{}",
+            "Submenu titles exceeding the header budget:\n{}",
             title_violations.join("\n")
         );
         assert!(
@@ -31363,6 +31404,7 @@ mod tests {
     fn v380_wave10_six_row_online_ui_drawer_and_zero_jargon() {
         let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = crate::coop::leave_lobby();
+        crate::coop::rejoin_test_isolate_empty_last_session();
         crate::coop::set_session_mode(crate::coop::CoopSessionMode::SharedWorld);
         let dir = std::env::temp_dir().join(format!(
             "menyoo_v380_w10_online_{}_{}",
@@ -31398,6 +31440,7 @@ mod tests {
                 "Public & LAN Lobbies",
                 "Players & Teleport (0)",
                 "Session Options",
+                "Co-Op Heists",
             ],
             "v4.3.0 Online root must expose 1-click Host Story Co-Op (2P/4P) & Host Free Roam cleanly!"
         );
@@ -31449,7 +31492,7 @@ mod tests {
             .filter(|it| !it.is_break)
             .map(|it| it.label)
             .collect();
-        assert_eq!(sess_rows.len(), 16, "Session Options must stay clean 16 human rows: {sess_rows:?}");
+        assert_eq!(sess_rows.len(), 17, "Session Options must stay clean 17 human rows: {sess_rows:?}");
         assert_eq!(sess_rows[0], "Display Name");
         assert_eq!(sess_rows[1], "Player UID");
         assert_eq!(sess_rows[2], "Copy Player UID");
@@ -31460,12 +31503,13 @@ mod tests {
         assert_eq!(sess_rows[7], "Friendly Fire (PvP)");
         assert_eq!(sess_rows[8], "Passive Mode");
         assert_eq!(sess_rows[9], "Shared Wanted Level");
-        assert_eq!(sess_rows[10], "Accept Host Summons");
-        assert_eq!(sess_rows[11], "Traffic & Crowds");
-        assert_eq!(sess_rows[12], "Sync Host Save on Join");
-        assert_eq!(sess_rows[13], "HUD & Chat");
-        assert_eq!(sess_rows[14], "Party Modes");
-        assert_eq!(sess_rows[15], "Advanced Network");
+        assert_eq!(sess_rows[10], "Story Wanted Sync");
+        assert_eq!(sess_rows[11], "Accept Host Summons");
+        assert_eq!(sess_rows[12], "Traffic & Crowds");
+        assert_eq!(sess_rows[13], "Sync Host Save on Join");
+        assert_eq!(sess_rows[14], "HUD & Chat");
+        assert_eq!(sess_rows[15], "Party Modes");
+        assert_eq!(sess_rows[16], "Advanced Network");
 
         crate::coop::set_session_mode(crate::coop::CoopSessionMode::SharedWorld);
         s.execute(Action::CoopToggleEmptyWorld, 1);
@@ -31553,6 +31597,7 @@ mod tests {
             SubmenuId::CoopHudChat,
             SubmenuId::CoopAdvancedNet,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
         ];
         for sub in coop_subs {
             s.current_sub = sub;
@@ -32024,6 +32069,7 @@ mod tests {
     fn v410_coop_players_hides_objective_tp_in_free_roam_and_keeps_hub_budget() {
         let _guard = crate::TEST_INPUT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ = crate::coop::leave_lobby();
+        crate::coop::rejoin_test_isolate_empty_last_session();
         let s = MenyooState::new();
         let coop_hub = s.build_items_for(SubmenuId::CoopOnline);
         let hub_rows = coop_hub
@@ -32031,8 +32077,8 @@ mod tests {
             .filter(|it| !it.is_break && it.label != "Connection Error")
             .count();
         assert!(
-            hub_rows <= 8,
-            "CoopOnline must stay <= 8 rows (Host Story, Party Size, Host Free Roam, Join Code, Join Password, Lobbies, Players, Options), got {hub_rows}"
+            hub_rows <= 9,
+            "CoopOnline must stay <= 9 rows (Host Story, Party Size, Host Free Roam, Join Code, Join Password, Lobbies, Players, Options, Heists), got {hub_rows}"
         );
         assert!(
             coop_hub.iter().any(|it| it.label == "Join by Password"),
@@ -32688,7 +32734,7 @@ mod tests {
 
         // 1. Camera -> FreeCam starts with Scorty's Classic Menyoo workflow!
         let fc_items = s.build_items_for(SubmenuId::CameraFreeCam);
-        assert!(fc_items.iter().any(|it| it.label == "Cinematic Free Cam [F9]"));
+        assert!(fc_items.iter().any(|it| it.label == "Cinematic Free Cam [F11]"));
         assert!(fc_items.iter().any(|it| it.label == "Teleport Player to Camera [T]"));
         assert!(fc_items.iter().any(|it| it.label == "Auto-Hide HUD & Menu in Free Cam"));
         assert!(fc_items.iter().any(|it| it.label == "Camera Fly Speed"));
@@ -33533,7 +33579,7 @@ mod tests {
                 .find(|it| it.label == "Disable Free Cam / Spooner Hotkey")
                 .unwrap_or_else(|| panic!("missing Disable Free Cam / Spooner Hotkey in {sub:?}"));
             assert!(row.description.chars().count() <= 88);
-            assert!(matches!(&row.right, ItemRight::Tag(t) if t == "F9"));
+            assert!(matches!(&row.right, ItemRight::Tag(t) if t == "F11"));
         }
         s.cfg.sync_with_config = false;
         s.execute(Action::DisableDetachedCamHotkey, 0);
