@@ -6054,6 +6054,20 @@
     "Host Save Loaded": "Host Save Loaded",
     "Host Story world installed. Reloading Story to match the Host.": "Host Story world installed. Reloading Story to match the Host.",
     "Your Save Restored": "Your Save Restored",
-    "Original saves restored on disk. Reloading your Story.": "Original saves restored on disk. Reloading your Story."
+    "Original saves restored on disk. Reloading your Story.": "Original saves restored on disk. Reloading your Story.",
+    "Story Wanted Sync": "Story Wanted Sync",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Backspace = None).": "Global toggle hotkey for Cinematic Free Cam (default F11; Backspace = None).",
+    "Spooner Camera [F11]": "Spooner Camera [F11]",
+    "Spooner Keybind Mode": "Spooner Keybind Mode",
+    "Classic Spooner Camera (default F11): LMB drag, RMB props, Scroll pitch, Q/E roll, F menu!": "Classic Spooner Camera (default F11): LMB drag, RMB props, Scroll pitch, Q/E roll, F menu!",
+    "Share My Waypoint": "Share My Waypoint",
+    "Sends your pause-map waypoint so friends get the same GPS pin.": "Sends your pause-map waypoint so friends get the same GPS pin.",
+    "Cinematic Free Cam [F11]": "Cinematic Free Cam [F11]",
+    "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.": "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.",
+    "Global key for Classic Spooner / Free Cam (default F11; Bksp or None disables).": "Global key for Classic Spooner / Free Cam (default F11; Bksp or None disables).",
+    "Object Spooner (Classic)": "Object Spooner (Classic)",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).": "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).",
+    "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.": "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.",
+    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "Story guests follow Host wanted stars. Free-Roam stays independent by default."
   }
 }

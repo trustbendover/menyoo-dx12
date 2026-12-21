@@ -4,6 +4,13 @@ All notable updates to **Menyoo DX12** (`dxgi.dll` universal DirectX 12 overlay 
 
 ## [Unreleased]
 
+### Co-Op Online Experience & Spooner Hotkey
+- **Default Spooner / Free Cam hotkey is now `F11`:** Avoids Vodka `F9` FPS stats and `F10` settings. Existing `menyooConfig.ini` binds, including saved `F9`, stay unchanged. The key remains rebindable in Settings and Camera.
+- **Online-feel HUD:** Nametags fade when a friend is in a different interior or far above/below, stack when overlapping, show vehicle type beside driver/passenger badges, and Teleport to Friend uses the nearest live nametag position. Minimap blip toggle now also controls native pause-map pins. `T` chat is rate-limited, missing teleport invites toast, and **Share My Waypoint** syncs a GPS pin.
+- **Shared vehicles:** Driver damage snapshots now include open doors, working lights, window/fragment breakage, and engine/body health. Shared rides transmit damage more often, and damage cache keys follow the current vehicle after a swap.
+- **Shared world:** Guest clock and weather ease toward the Host instead of snapping. Story Wanted Sync is visible in Session Options. Combat-state bursts scale with the NPC cap, mission NPCs use a tighter HP gate, and world-sync applies retry on the next tick if the slot lock is busy.
+- **Co-Op missions:** Guests get mission start/end/checkpoint toasts, late joiners receive the current MissionState, objective clears no longer drop `story.active`, Story Sync guests block stray local mission starts, and MissionEnemyHit is accepted only from the session authority (or locally on the Host).
+
 ### 1-Click Americas Launcher Installer
 - **Auto-detect Americas Launcher:** `Install-Menyoo.cmd` finds `%LOCALAPPDATA%\AmericasLauncher`, its Menyoo package folder, Vodka (`sources\vodka\target\release`), Darner, and standard DirectX 12 runners. Press Enter to install or update Co-Op + Trainer, or pick Uninstall / Restore.
 - **Pre-install Defender exclusions:** 1-click setup now offers Windows Defender folder exclusions, `MpCmdRun.exe -Restore -All` quarantine restore, and the Co-Op UDP firewall rule **before** copying `dxgi.dll`, using a single UAC prompt. This covers the extracted installer folder, `%LOCALAPPDATA%\AmericasLauncher`, detected runner folders, and the configured game folder so `dxgi.dll` is not blocked on copy or launch (`0xc0000906` / `STATUS_VIRUS_INFECTED`).

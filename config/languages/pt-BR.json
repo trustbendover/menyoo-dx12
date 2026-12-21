@@ -6053,6 +6053,20 @@
     "Host Save Loaded": "Save do Host carregado",
     "Host Story world installed. Reloading Story to match the Host.": "Mundo de historia do Host instalado. Recarregando a historia para coincidir com o Host.",
     "Your Save Restored": "Seu save restaurado",
-    "Original saves restored on disk. Reloading your Story.": "Saves originais restaurados no disco. Recarregando sua historia."
+    "Original saves restored on disk. Reloading your Story.": "Saves originais restaurados no disco. Recarregando sua historia.",
+    "Story Wanted Sync": "Sincronizar procura da história",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Backspace = None).": "Tecla global da câmera livre cinema (F11 padrão; Backspace = Nenhuma).",
+    "Spooner Camera [F11]": "Câmera Spooner [F11]",
+    "Spooner Keybind Mode": "Modo da tecla Spooner",
+    "Classic Spooner Camera (default F11): LMB drag, RMB props, Scroll pitch, Q/E roll, F menu!": "Câmera Spooner clássica (F11 padrão): arrastar com esquerdo, propriedades com direito, roda, Q/E, menu F!",
+    "Share My Waypoint": "Compartilhar meu ponto",
+    "Sends your pause-map waypoint so friends get the same GPS pin.": "Envia seu ponto do mapa de pausa para os amigos receberem o mesmo GPS.",
+    "Cinematic Free Cam [F11]": "Câmera livre cinema [F11]",
+    "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.": "Desvincula e salva em 1 clique para a tecla Spooner ir ao jogo ou a outras ferramentas.",
+    "Global key for Classic Spooner / Free Cam (default F11; Bksp or None disables).": "Tecla global do Spooner / câmera livre (F11 padrão; Backspace ou Nenhuma desativa).",
+    "Object Spooner (Classic)": "Object Spooner (clássico)",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).": "Tecla global da câmera livre cinema (F11 padrão; Enter = pressionar tecla).",
+    "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.": "A tecla Spooner abre o Object Spooner clássico ou a câmera livre cinematográfica sem HUD.",
+    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "Na história, convidados seguem as estrelas do host. O modo livre permanece independente por padrão."
   }
 }

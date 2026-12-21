@@ -37,7 +37,7 @@ pub use menyoo_mp_proto::{
     EVT_GUNSHOT, EVT_MISSION_OBJECTIVE, EVT_MISSION_VEH_CLAIM, EVT_PEER_KICKED, EVT_QUICK_CHAT,
     EVT_SERVER_NOTIFY, EVT_SERVER_SET_CASH, EVT_SERVER_SPAWN_VEH, EVT_SERVER_TELEPORT,
     EVT_SERVER_WORLD_STATE, EVT_SUMMON_ALL, EVT_TELEPORT_INVITE, EVT_VEH_DAMAGE,
-    EVT_VEH_OWNERSHIP, EVT_VEH_RADIO, EVT_WEAPON_SHOT, EVT_WORLD_NPC_COMBAT_STATE,
+    EVT_SHARE_WAYPOINT, EVT_VEH_OWNERSHIP, EVT_VEH_RADIO, EVT_WEAPON_SHOT, EVT_WORLD_NPC_COMBAT_STATE,
     EVT_WORLD_NPC_DAMAGE, EVT_WORLD_SYNC_AUTHORITY, EVT_WORLD_VEH_DAMAGE, EXT_ACT_CLIMB,
     EXT_ACT_MASK, EXT_ACT_SITTING, EXT_ACT_SWIM, EvaluatedPose,
     FLAG_EMPTY_WORLD, FLAG_FAIR_PLAY_NO_GODMODE, FLAG_FRIENDLY_FIRE, FLAG_IN_VEHICLE,
@@ -1033,6 +1033,8 @@ pub struct CoopTickActions {
     pub script_cam_fallback: Option<ScriptCamFallbackCmd>,
     pub world_env_sync: Option<WorldEnvSyncCmd>,
     pub seated_mission_occupants: Option<Vec<WorldSyncSeatedOccupant>>,
+    /// Incoming shared pause-map waypoint `(sender_name, pos)`.
+    pub shared_waypoint: Option<(String, [f32; 3])>,
 }
 
 /// Alias preserving compatibility with `CoopFrameActions` references.
@@ -1084,6 +1086,7 @@ impl Default for CoopTickActions {
             script_cam_fallback: None,
             world_env_sync: None,
             seated_mission_occupants: None,
+            shared_waypoint: None,
         }
     }
 }
@@ -1105,7 +1108,7 @@ pub enum CoopFeedKind {
 }
 
 /// Projected 2D floating nametag badge drawn by `render.rs` when `should_draw_nametags()` is true.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CoopNametag {
     pub label: String,
     pub screen_x: f32,
@@ -1134,6 +1137,32 @@ pub struct CoopNametag {
     pub veh_type_icon: u8,
     /// `v4.3.0`: `true` when this peer is the lobby's Designated Story Partner (P2).
     pub is_story_partner: bool,
+    /// `1.0` when the peer is in the same interior/LOS band as the local player; lower when occluded.
+    pub occlusion_alpha: f32,
+}
+
+impl Default for CoopNametag {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            screen_x: 0.0,
+            screen_y: 0.0,
+            distance_m: 0.0,
+            in_vehicle: false,
+            seat_idx: -1,
+            health_pct: 0,
+            peer_id: 0,
+            is_host: false,
+            wanted_level: 0,
+            is_typing: false,
+            is_passive: false,
+            is_dead: false,
+            armor_pct: 0,
+            veh_type_icon: 0,
+            is_story_partner: false,
+            occlusion_alpha: 1.0,
+        }
+    }
 }
 
 /// Edge-of-screen directional compass pointer kind.
@@ -1837,6 +1866,7 @@ struct CoopRuntime {
     local_health_pct: u8,
     direct_banned_ips: Vec<IpAddr>,
     last_teleport_invite: Option<(String, [f32; 3])>,
+    last_chat_tx_ms: u64,
     // Story Mode Co-Op
     story: StoryCoopSnapshot,
     cutscene_skip_voters: Vec<u32>,
@@ -2020,6 +2050,7 @@ impl CoopRuntime {
             local_health_pct: 100,
             direct_banned_ips: Vec::new(),
             last_teleport_invite: None,
+            last_chat_tx_ms: 0,
             story: StoryCoopSnapshot {
                 enabled: true,
                 mission_hash: 0,
@@ -2248,6 +2279,7 @@ static COOP_SHOW_SESSION_BAR: AtomicBool = AtomicBool::new(true);
 static COOP_SHOW_MINIMAP_BLIPS: AtomicBool = AtomicBool::new(true);
 static COOP_SHOW_KILLFEED: AtomicBool = AtomicBool::new(true);
 static COOP_NAMETAGS_DIRTY: AtomicBool = AtomicBool::new(false);
+static COOP_LOCAL_IN_INTERIOR: AtomicBool = AtomicBool::new(false);
 static COOP_NAMETAG_LAST_MS: AtomicU64 = AtomicU64::new(0);
 static COOP_NAMETAG_LAST_HASH: AtomicU64 = AtomicU64::new(0);
 static COOP_EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -4275,6 +4307,12 @@ fn publish_hud_snapshot_locked(rt: &mut CoopRuntime, now_ms: u64) {
                             veh_type_icon: peer.veh_type_icon,
                             is_story_partner: rt.designated_story_partner_peer_id != 0
                                 && peer.peer_id == rt.designated_story_partner_peer_id,
+                            occlusion_alpha: nametag_occlusion_alpha(
+                                COOP_LOCAL_IN_INTERIOR.load(Ordering::Relaxed),
+                                (peer.action_flags & ACT_IN_INTERIOR) != 0,
+                                dist,
+                                base[2] - cam.pos[2],
+                            ),
                         });
                     }
                 }
@@ -7245,6 +7283,12 @@ pub fn send_chat(text: &str) -> bool {
     let Ok(mut rt) = COOP_RUNTIME.lock() else {
         return false;
     };
+    let now_ms = coop_now_ms();
+    #[cfg(not(test))]
+    if rt.last_chat_tx_ms != 0 && now_ms.saturating_sub(rt.last_chat_tx_ms) < 400 {
+        return false;
+    }
+    rt.last_chat_tx_ms = now_ms;
     let sender = if rt.player_name.is_empty() {
         "You".to_owned()
     } else {
@@ -7548,6 +7592,21 @@ pub fn send_teleport_invite(pos: [f32; 3]) -> bool {
     let ok = send_raw_to_all_locked(&rt, &evt.encode());
     push_chat_locked(&mut rt, sender, "Sent Teleport Invite!".to_owned());
     ok
+}
+
+/// Broadcasts the local pause-map waypoint so friends can pin the same GPS marker.
+pub fn send_share_waypoint(pos: [f32; 3]) -> bool {
+    if !is_active() || !is_valid_world_pos(pos) {
+        return false;
+    }
+    let Ok(rt) = COOP_RUNTIME.lock() else {
+        return false;
+    };
+    let evt = CoopEvent {
+        peer_id: rt.local_peer_id,
+        kind: CoopEventKind::ShareWaypoint { pos },
+    };
+    send_raw_to_all_locked(&rt, &evt.encode())
 }
 
 /// Pure `v4.2.5` anti-griefing guard: only the active lobby Host may broadcast `Summon All`.
@@ -9742,6 +9801,8 @@ pub fn submit_local_veh_damage(veh_ptr: u64, snap: VehDamageSnapshot) -> bool {
             lights_state_mask: wire.lights_state_mask,
             tire_burst_mask: wire.tire_burst_mask,
             damage_flags: wire.damage_flags,
+            engine_hp_pct: wire.engine_hp_pct,
+            body_hp_pct: wire.body_hp_pct,
         },
     };
     send_raw_to_all_locked(&rt, &evt.encode())
@@ -9830,6 +9891,8 @@ pub fn submit_host_world_veh_damage(
                 lights_state_mask: wire.lights_state_mask,
                 tire_burst_mask: wire.tire_burst_mask,
                 damage_flags: wire.damage_flags,
+                engine_hp_pct: wire.engine_hp_pct,
+                body_hp_pct: wire.body_hp_pct,
             },
         }
         .encode();
@@ -10041,7 +10104,8 @@ fn submit_host_world_sync_inner(
             }
         }
         for cand in &emit_list {
-            if emitted >= 16 {
+            let combat_burst_cap = effective_npc_sync_cap().clamp(16, 32) as usize;
+            if emitted >= combat_burst_cap {
                 break;
             }
             let nid = cand.entity.net_id;
@@ -15675,18 +15739,37 @@ pub fn stop_loopback_test_peer() {
     }
 }
 
-/// Returns `(peer_name, [x, y, z])` for the first active synced peer with a valid world pose (for `Teleport to Friend`).
+/// Pure helper: nametag opacity when a peer is in a different interior or far above/below nearby.
+#[inline]
+pub fn nametag_occlusion_alpha(local_in_interior: bool, peer_in_interior: bool, dist_m: f32, rel_z: f32) -> f32 {
+    if local_in_interior != peer_in_interior {
+        return 0.22;
+    }
+    if dist_m.is_finite() && dist_m < 90.0 && rel_z.is_finite() && rel_z.abs() > 8.0 {
+        return 0.42;
+    }
+    1.0
+}
+
+/// Returns `(peer_name, [x, y, z])` for the nearest active synced peer with a valid world pose.
 pub fn first_peer_pos() -> Option<(String, [f32; 3])> {
+    nearest_peer_pos()
+}
+
+/// Nearest connected friend using the same live visual anchor as nametags.
+pub fn nearest_peer_pos() -> Option<(String, [f32; 3])> {
     let rt = COOP_RUNTIME.lock().unwrap_or_else(|e| e.into_inner());
+    let now_ms = coop_now_ms();
+    let local = rt.local_last_pos;
     rt.peers
         .iter()
-        .find(|p| p.has_valid_pose)
-        .map(|p| {
-            (
-                p.name.clone(),
-                if p.in_vehicle { p.interp_veh_pos } else { p.interp_pos },
-            )
+        .filter(|p| p.has_valid_pose)
+        .min_by(|a, b| {
+            let da = dist3(a.effective_visual_pos(now_ms), local);
+            let db = dist3(b.effective_visual_pos(now_ms), local);
+            da.partial_cmp(&db).unwrap_or(core::cmp::Ordering::Equal)
         })
+        .map(|p| (p.name.clone(), p.effective_visual_pos(now_ms)))
 }
 
 /// `v4.2.6`: Returns `Some([x, y, z])` for `peer_id` ONLY if that exact peer exists AND has a
@@ -15699,13 +15782,7 @@ pub fn peer_pos_by_id(peer_id: u32) -> Option<[f32; 3]> {
     rt.peers
         .iter()
         .find(|p| p.peer_id == peer_id && p.has_valid_pose)
-        .map(|p| {
-            if p.in_vehicle && is_valid_world_pos(p.interp_veh_pos) {
-                p.interp_veh_pos
-            } else {
-                p.interp_pos
-            }
-        })
+        .map(|p| p.effective_visual_pos(coop_now_ms()))
         .filter(|pos| is_valid_world_pos(*pos))
 }
 
@@ -16503,6 +16580,12 @@ pub fn project_peer_nametags(screen_w: f32, screen_h: f32) -> Vec<CoopNametag> {
                     veh_type_icon: peer.veh_type_icon,
                     is_story_partner: rt.designated_story_partner_peer_id != 0
                         && peer.peer_id == rt.designated_story_partner_peer_id,
+                    occlusion_alpha: nametag_occlusion_alpha(
+                        COOP_LOCAL_IN_INTERIOR.load(Ordering::Relaxed),
+                        (peer.action_flags & ACT_IN_INTERIOR) != 0,
+                        dist,
+                        base[2] - cam.pos[2],
+                    ),
                 });
             }
         }
@@ -16907,6 +16990,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
     }
     let has_despawns = COOP_HAS_PENDING_DESPAWNS.load(Ordering::Acquire);
     let has_toasts = COOP_HAS_ASYNC_TOASTS.load(Ordering::Acquire);
+    COOP_LOCAL_IN_INTERIOR.store((local.action_flags & ACT_IN_INTERIOR) != 0, Ordering::Relaxed);
     let force_ws_clear = COOP_FORCE_WORLD_SYNC_CLEAR.swap(false, Ordering::AcqRel);
     if !is_active() && !has_despawns && !has_toasts && !force_ws_clear {
         return CoopTickActions::default();
@@ -18609,6 +18693,29 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                         rt.last_teleport_invite = Some((sname.clone(), *pos));
                         push_chat_locked(&mut rt, sname, "Invited you to Teleport!".to_owned());
                     }
+                    CoopEventKind::ShareWaypoint { pos } => {
+                        if evt.peer_id != 0
+                            && evt.peer_id != rt.local_peer_id
+                            && is_valid_world_pos(*pos)
+                        {
+                            let sname = rt
+                                .peers
+                                .iter()
+                                .find(|p| p.peer_id == evt.peer_id)
+                                .map_or_else(|| "Friend".to_owned(), |p| p.name.clone());
+                            actions.shared_waypoint = Some((sname.clone(), *pos));
+                            push_chat_locked(
+                                &mut rt,
+                                sname.clone(),
+                                "Shared a waypoint!".to_owned(),
+                            );
+                            actions.toasts.push((
+                                "Online Co-Op".to_owned(),
+                                format!("{sname} shared a waypoint"),
+                            ));
+                        }
+                        continue;
+                    }
                     CoopEventKind::SummonAll { pos } => {
                         let eff_host_id = if rt.is_dedicated_server {
                             evt.peer_id
@@ -18956,7 +19063,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                                 rt.story.has_objective = true;
                                 rt.story.objective_pos = o.objective_pos;
                             } else {
-                                rt.story.active = false;
+                                // Objective clear is not mission-end; MissionState / lifecycle own `story.active`.
                                 rt.story.has_objective = false;
                                 rt.story.objective_pos = [0.0; 3];
                             }
@@ -19051,6 +19158,8 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                         lights_state_mask,
                         tire_burst_mask,
                         damage_flags,
+                        engine_hp_pct,
+                        body_hp_pct,
                     } => {
                         let accept = if *net_ent_id == 0 {
                             evt.peer_id != 0 && evt.peer_id != rt.local_peer_id
@@ -19068,6 +19177,8 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                                     lights_state_mask: *lights_state_mask,
                                     tire_burst_mask: *tire_burst_mask,
                                     damage_flags: *damage_flags,
+                                    engine_hp_pct: *engine_hp_pct,
+                                    body_hp_pct: *body_hp_pct,
                                 },
                             });
                         }
@@ -19641,13 +19752,15 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                         lethal,
                         weapon_hash,
                     } => {
-                        actions.story_enemy_hits.push(StoryEnemyHitCmd {
-                            model_hash,
-                            pos,
-                            damage,
-                            lethal,
-                            weapon_hash,
-                        });
+                        if is_world_sync_authority() || sender_is_story_auth {
+                            actions.story_enemy_hits.push(StoryEnemyHitCmd {
+                                model_hash,
+                                pos,
+                                damage,
+                                lethal,
+                                weapon_hash,
+                            });
+                        }
                     }
                     StorySyncMsg::MissionRetrySync {
                         mission_hash,
@@ -20368,6 +20481,8 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                     lights_state_mask: dmg_snap.lights_state_mask,
                     tire_burst_mask: dmg_snap.tire_burst_mask,
                     damage_flags: dmg_snap.damage_flags & !VEH_DMG_FLAG_REPAIRED,
+                    engine_hp_pct: dmg_snap.engine_hp_pct,
+                    body_hp_pct: dmg_snap.body_hp_pct,
                 },
             };
             let _ = send_raw_to_all_locked(&rt, &dmg_evt.encode());
@@ -20424,6 +20539,29 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                     .encode();
                     for &(tpid, taddr) in &late_join_party_targets {
                         let _ = send_raw_to_peer_locked(&rt, tpid, taddr, &cfg_bytes);
+                    }
+                }
+                if story_sync_enabled() && rt.story.active {
+                    rt.story_seq = rt.story_seq.wrapping_add(1);
+                    let ms_bytes = StorySyncPacket {
+                        peer_id: rt.local_peer_id,
+                        seq: rt.story_seq,
+                        flags: 0,
+                        msg: StorySyncMsg::MissionState {
+                            mission_hash: rt.story.mission_hash,
+                            active: rt.story.active,
+                            stage: rt.story.stage,
+                            cutscene_active: rt.story.cutscene_active,
+                            wanted_level: rt.story.wanted_level,
+                            anchor_pos: rt.story.anchor_pos,
+                            objective_pos: rt.story.objective_pos,
+                            has_objective: rt.story.has_objective,
+                            partner_protag_slot: rt.story.partner_protag_slot,
+                        },
+                    }
+                    .encode();
+                    for &(tpid, taddr) in &late_join_party_targets {
+                        let _ = send_raw_to_peer_locked(&rt, tpid, taddr, &ms_bytes);
                     }
                 }
                 if let Some(lc) = rt.last_mission_lifecycle
@@ -29502,6 +29640,8 @@ mod tests {
             lights_state_mask: VEH_LIGHT_BROKEN_HL_L | VEH_LIGHT_BROKEN_HL_R,
             tire_burst_mask: TIRE_BIT_FL,
             damage_flags: VEH_DMG_FLAG_ON_FIRE,
+            engine_hp_pct: 40,
+            body_hp_pct: 55,
         };
         assert!(!submit_local_veh_damage(0x1000_0000, dmg));
 
@@ -31822,5 +31962,23 @@ mod tests {
         );
         assert_eq!(distance_tiered_tx_interval_ms(210.0), 50);
         assert_eq!(PED_MODEL_STREAM_GRACE_TICKS, 18);
+    }
+
+    #[test]
+    fn coop_online_nametag_occlusion_and_waypoint_share_guards() {
+        assert_eq!(nametag_occlusion_alpha(false, false, 20.0, 0.0), 1.0);
+        assert!(nametag_occlusion_alpha(true, false, 20.0, 0.0) < 0.3);
+        assert!(nametag_occlusion_alpha(false, false, 20.0, 12.0) < 0.5);
+        assert!(!send_share_waypoint([0.0, 0.0, 0.0]));
+        let evt = CoopEvent {
+            peer_id: 9,
+            kind: CoopEventKind::ShareWaypoint {
+                pos: [100.0, 200.0, 30.0],
+            },
+        };
+        match CoopEvent::decode(&evt.encode()).expect("waypoint").kind {
+            CoopEventKind::ShareWaypoint { pos } => assert_eq!(pos, [100.0, 200.0, 30.0]),
+            other => panic!("expected ShareWaypoint, got {other:?}"),
+        }
     }
 }

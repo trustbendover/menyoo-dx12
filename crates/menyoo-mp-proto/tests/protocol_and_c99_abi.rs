@@ -2314,13 +2314,15 @@ fn v415_evt_veh_damage_roundtrip_rising_edge_and_recent_death_grace() {
                 | VEH_LIGHT_WORKING_VALID,
             tire_burst_mask: TIRE_BIT_FL | TIRE_BIT_RR,
             damage_flags: VEH_DMG_FLAG_ON_FIRE | VEH_DMG_FLAG_WRECKED | VEH_DMG_FLAG_DOORS_OPEN_VALID,
+            engine_hp_pct: 42,
+            body_hp_pct: 77,
         },
     };
     let raw = evt.encode();
-    assert_eq!(raw.len(), 22);
+    assert_eq!(raw.len(), 24);
     assert_eq!(raw[5], PKT_EVENT);
     assert_eq!(raw[6], EVT_VEH_DAMAGE);
-    assert_eq!(raw[7], 10);
+    assert_eq!(raw[7], 12);
 
     let dec = CoopEvent::decode(&raw).expect("decode EVT_VEH_DAMAGE");
     assert_eq!(dec.peer_id, 0x0A0B_0C0D);
@@ -2333,6 +2335,8 @@ fn v415_evt_veh_damage_roundtrip_rising_edge_and_recent_death_grace() {
             lights_state_mask,
             tire_burst_mask,
             damage_flags,
+            engine_hp_pct,
+            body_hp_pct,
         } => {
             assert_eq!(net_ent_id, 42);
             assert_eq!(doors_broken_mask, DOOR_BIT_FL | DOOR_BIT_HOOD);
@@ -2350,11 +2354,39 @@ fn v415_evt_veh_damage_roundtrip_rising_edge_and_recent_death_grace() {
                 damage_flags,
                 VEH_DMG_FLAG_ON_FIRE | VEH_DMG_FLAG_WRECKED | VEH_DMG_FLAG_DOORS_OPEN_VALID
             );
+            assert_eq!(engine_hp_pct, 42);
+            assert_eq!(body_hp_pct, 77);
         }
         other => panic!("expected VehDamage, got {other:?}"),
     }
-    // Truncated payload must cleanly return None.
-    assert!(CoopEvent::decode(&raw[..raw.len() - 1]).is_none());
+    // Truncated required payload must cleanly return None. Trailing HP bytes are optional.
+    assert!(CoopEvent::decode(&raw[..21]).is_none());
+    let mut legacy = raw.clone();
+    legacy.truncate(22);
+    legacy[7] = 10;
+    match CoopEvent::decode(&legacy).expect("legacy 10-byte EVT_VEH_DAMAGE").kind {
+        CoopEventKind::VehDamage {
+            engine_hp_pct,
+            body_hp_pct,
+            ..
+        } => {
+            assert_eq!(engine_hp_pct, 255);
+            assert_eq!(body_hp_pct, 255);
+        }
+        other => panic!("expected legacy VehDamage, got {other:?}"),
+    }
+
+    let wp = CoopEvent {
+        peer_id: 7,
+        kind: CoopEventKind::ShareWaypoint {
+            pos: [12.5, -40.0, 31.0],
+        },
+    };
+    let wp_raw = wp.encode();
+    match CoopEvent::decode(&wp_raw).expect("share waypoint").kind {
+        CoopEventKind::ShareWaypoint { pos } => assert_eq!(pos, [12.5, -40.0, 31.0]),
+        other => panic!("expected ShareWaypoint, got {other:?}"),
+    }
 
     // 2. Rising-edge repair detection & newly-set-bits guard against UDP duplicates/reordering.
     let damaged = VehDamageSnapshot {
@@ -2364,6 +2396,8 @@ fn v415_evt_veh_damage_roundtrip_rising_edge_and_recent_death_grace() {
         lights_state_mask: VEH_LIGHT_BROKEN_HL_L,
         tire_burst_mask: TIRE_BIT_FL,
         damage_flags: VEH_DMG_FLAG_ON_FIRE,
+        engine_hp_pct: 40,
+        body_hp_pct: 55,
     };
     let repaired_pulse = VehDamageSnapshot {
         damage_flags: VEH_DMG_FLAG_REPAIRED,

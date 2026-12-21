@@ -6053,6 +6053,20 @@
     "Host Save Loaded": "Sauvegarde de l'hote chargee",
     "Host Story world installed. Reloading Story to match the Host.": "Monde histoire de l'hote installe. Rechargement de l'histoire pour correspondre a l'hote.",
     "Your Save Restored": "Votre sauvegarde restauree",
-    "Original saves restored on disk. Reloading your Story.": "Sauvegardes d'origine restaurees sur le disque. Rechargement de votre histoire."
+    "Original saves restored on disk. Reloading your Story.": "Sauvegardes d'origine restaurees sur le disque. Rechargement de votre histoire.",
+    "Story Wanted Sync": "Sync recherche histoire",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Backspace = None).": "Touche globale de caméra libre cinéma (F11 par défaut ; Retour = Aucune).",
+    "Spooner Camera [F11]": "Caméra Spooner [F11]",
+    "Spooner Keybind Mode": "Mode touche Spooner",
+    "Classic Spooner Camera (default F11): LMB drag, RMB props, Scroll pitch, Q/E roll, F menu!": "Caméra Spooner classique (F11 par défaut) : glisser clic gauche, propriétés clic droit, molette, Q/E, menu F !",
+    "Share My Waypoint": "Partager mon point",
+    "Sends your pause-map waypoint so friends get the same GPS pin.": "Envoie votre point de la carte pause pour que vos amis reçoivent le même repère GPS.",
+    "Cinematic Free Cam [F11]": "Caméra libre cinéma [F11]",
+    "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.": "Désassigne et enregistre en 1 clic pour que la touche Spooner aille au jeu ou à d'autres outils.",
+    "Global key for Classic Spooner / Free Cam (default F11; Bksp or None disables).": "Touche globale Spooner / caméra libre (F11 par défaut ; Retour ou Aucune désactive).",
+    "Object Spooner (Classic)": "Object Spooner (classique)",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).": "Touche globale de caméra libre cinéma (F11 par défaut ; Entrée = appuyer sur une touche).",
+    "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.": "La touche Spooner ouvre l'Object Spooner classique ou la caméra libre cinéma sans HUD.",
+    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "En histoire, les invités suivent les étoiles de l'hôte. Le mode libre reste indépendant par défaut."
   }
 }

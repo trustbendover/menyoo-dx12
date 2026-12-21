@@ -367,6 +367,12 @@ impl MenyooState {
                     "Warps beside your friend! Walk up & press F / Y / Triangle to ride!",
                     true,
                 ));
+                items.push(MenuItem::option(
+                    "Share My Waypoint",
+                    Action::CoopShareWaypoint,
+                    "Sends your pause-map waypoint so friends get the same GPS pin.",
+                    true,
+                ));
                 let ride_row = MenuItem::option(
                     "Ride with Friend",
                     Action::CoopRideWithFriend,
@@ -565,6 +571,13 @@ impl MenyooState {
                     st.shared_wanted,
                     Action::CoopToggleSharedWanted,
                     "Shares police wanted stars across all players in Free-Roam & Story Co-Op.",
+                    true,
+                ));
+                items.push(MenuItem::toggle(
+                    "Story Wanted Sync",
+                    crate::coop::story_wanted_sync_enabled(),
+                    Action::CoopToggleStoryWantedSync,
+                    "Story guests follow Host wanted stars. Free-Roam stays independent by default.",
                     true,
                 ));
                 items.push(MenuItem::toggle(
@@ -2736,6 +2749,38 @@ impl MenyooState {
                 }
                 let _ = hook::enqueue(MainThreadCmd::CoopBoardFriendsCar { peer_id });
             }
+            Action::CoopShareWaypoint => {
+                let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
+                if let Some((wp, _)) = trainer::read_active_waypoint_user_only(base, &self.rvas) {
+                    if crate::coop::send_share_waypoint(wp) {
+                        self.push_toast(
+                            "Online Co-Op",
+                            "Waypoint Shared",
+                            "Friends will receive your current GPS pin.",
+                            Duration::from_secs(3),
+                            true,
+                        );
+                    } else {
+                        sound::play(MenuSound::Error);
+                        self.push_toast(
+                            "Online Co-Op",
+                            "Share Failed",
+                            "Host or join a session, then set a waypoint before sharing.",
+                            Duration::from_secs(3),
+                            false,
+                        );
+                    }
+                } else {
+                    sound::play(MenuSound::Error);
+                    self.push_toast(
+                        "Online Co-Op",
+                        "No Waypoint",
+                        "Set a pause-map waypoint first, then share it with friends.",
+                        Duration::from_secs(3),
+                        false,
+                    );
+                }
+            }
             Action::CoopAcceptTeleportInvite => {
                 if let Some((inv_name, pos)) = crate::coop::last_teleport_invite() {
                     let target = [pos[0] + 2.0, pos[1], pos[2] + 0.4];
@@ -2749,6 +2794,15 @@ impl MenyooState {
                         &format!("Warped right beside {inv_name}!"),
                         Duration::from_secs(3),
                         true,
+                    );
+                } else {
+                    sound::play(MenuSound::Error);
+                    self.push_toast(
+                        "Online Co-Op",
+                        "No Invite",
+                        "No pending teleport invite. Ask a friend to Send Teleport Invite.",
+                        Duration::from_secs(3),
+                        false,
                     );
                 }
             }

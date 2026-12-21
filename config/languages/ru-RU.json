@@ -6053,6 +6053,20 @@
     "Host Save Loaded": "Сохранение хоста загружено",
     "Host Story world installed. Reloading Story to match the Host.": "Мир сюжета хоста установлен. Перезагрузка сюжета для соответствия хосту.",
     "Your Save Restored": "Ваше сохранение восстановлено",
-    "Original saves restored on disk. Reloading your Story.": "Исходные сохранения восстановлены на диске. Перезагрузка вашего сюжета."
+    "Original saves restored on disk. Reloading your Story.": "Исходные сохранения восстановлены на диске. Перезагрузка вашего сюжета.",
+    "Share My Waypoint": "Поделиться меткой",
+    "Sends your pause-map waypoint so friends get the same GPS pin.": "Отправляет вашу метку с карты, чтобы друзья получили ту же точку GPS.",
+    "Story Wanted Sync": "Синхронизация розыска сюжета",
+    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "В сюжетном коопе гости следуют розыску хоста. В свободной игре розыск по умолчанию свой.",
+    "Spooner Keybind Mode": "Режим клавиши Spooner",
+    "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.": "Клавиша Spooner открывает классический Object Spooner или свободную камеру без HUD.",
+    "Object Spooner (Classic)": "Object Spooner (классика)",
+    "Cinematic Free Cam [F11]": "Свободная камера [F11]",
+    "Spooner Camera [F11]": "Камера Spooner [F11]",
+    "Classic Spooner Camera (default F11): LMB drag, RMB props, Scroll pitch, Q/E roll, F menu!": "Классическая камера Spooner (по умолч. F11): ЛКМ — тащить, ПКМ — свойства, колёсико — наклон.",
+    "Global key for Classic Spooner / Free Cam (default F11; Bksp or None disables).": "Общая клавиша для Spooner / Камеры (F11 по умолч.; Backspace или Нет — выкл.).",
+    "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.": "Сброс и сохранение в 1 клик: клавиша Spooner передаётся напрямую в игру и другие моды.",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).": "Глобальная клавиша свободной камеры (по умолч. F11; Enter = назначить).",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Backspace = None).": "Глобальная клавиша свободной камеры (по умолч. F11; Backspace = нет)."
   }
 }

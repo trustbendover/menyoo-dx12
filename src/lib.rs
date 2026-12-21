@@ -11632,8 +11632,12 @@ mod tests {
 
         // 3. Live `LOOP_EX_DETACHED_CAM` closed-menu input swallowing across KB + XInput + SDL + D-Pad!
         config::set_controller_support_enabled(true);
-        BRIDGE.detached_cam_hotkey_vk.store(0x78, Ordering::Relaxed);
-        with_state_mut(|s| s.close_menu());
+        BRIDGE.detached_cam_hotkey_vk.store(0x7A, Ordering::Relaxed);
+        with_state_mut(|s| {
+            s.cfg.detached_cam_hotkey_vk = 0x7A;
+            s.close_menu();
+            s.sync_bridge();
+        });
         hook::set_loop_mask_ex(prev_ex | hook::LOOP_EX_DETACHED_CAM);
         assert!(is_detached_cam_flying_closed());
         assert!(blocks_game_vk(0x57)); // W
@@ -11642,7 +11646,7 @@ mod tests {
         assert!(blocks_game_vk(0x5A)); // Z
         assert!(blocks_game_vk(0x58)); // X
         assert!(blocks_game_vk(0x54)); // T
-        assert!(blocks_game_vk(0x78)); // F9 hotkey
+        assert!(blocks_game_vk(0x7A)); // F11 hotkey
         assert!(!blocks_game_vk(0x1B)); // Esc stays unblocked!
         assert!(blocks_game_controller_analog());
         assert!(blocks_game_dpad());

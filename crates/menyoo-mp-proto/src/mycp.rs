@@ -266,6 +266,8 @@ pub const MISSION_VEH_CLAIM_RELEASE: i8 = -2;
 pub const EVT_WORLD_VEH_DAMAGE: u8 = 28;
 /// `v4.2.6` Direct LAN Host -> Peer kick/ban notification (`5` B payload: `target_peer_id: u32, banned: u8`).
 pub const EVT_PEER_KICKED: u8 = 29;
+/// Share a pause-map waypoint with lobby peers (`12` B payload: `f32 x/y/z`).
+pub const EVT_SHARE_WAYPOINT: u8 = 30;
 
 /// Maximum UTF-8 byte lengths for `EVT_SERVER_NOTIFY` toast fields (`1 + 48 + 1 + 160 = 210 <= 255` B).
 pub const MAX_SERVER_NOTIFY_TITLE_BYTES: usize = 48;
@@ -872,6 +874,8 @@ pub enum CoopEventKind {
         lights_state_mask: u8,
         tire_burst_mask: u8,
         damage_flags: u8,
+        engine_hp_pct: u8,
+        body_hp_pct: u8,
     },
     /// `v4.1.5` Driver-Is-Always-Owner vehicle network-ID claim / release (`19` B payload).
     VehOwnership {
@@ -929,10 +933,14 @@ pub enum CoopEventKind {
         target_peer_id: u32,
         banned: bool,
     },
+    /// Share a map waypoint so friends can set the same GPS pin.
+    ShareWaypoint {
+        pos: [f32; 3],
+    },
 }
 
 /// Compact, copyable `v4.1.5` vehicle destruction/lights/fire/repair state matching `EVT_VEH_DAMAGE = 17`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VehDamageSnapshot {
     pub doors_broken_mask: u8,
     pub doors_open_mask: u8,
@@ -940,6 +948,25 @@ pub struct VehDamageSnapshot {
     pub lights_state_mask: u8,
     pub tire_burst_mask: u8,
     pub damage_flags: u8,
+    /// Engine health percent (`0..=100`). `255` = unknown / legacy packet.
+    pub engine_hp_pct: u8,
+    /// Body health percent (`0..=100`). `255` = unknown / legacy packet.
+    pub body_hp_pct: u8,
+}
+
+impl Default for VehDamageSnapshot {
+    fn default() -> Self {
+        Self {
+            doors_broken_mask: 0,
+            doors_open_mask: 0,
+            windows_broken_mask: 0,
+            lights_state_mask: 0,
+            tire_burst_mask: 0,
+            damage_flags: 0,
+            engine_hp_pct: 255,
+            body_hp_pct: 255,
+        }
+    }
 }
 
 impl VehDamageSnapshot {
@@ -954,6 +981,8 @@ impl VehDamageSnapshot {
             || (self.damage_flags
                 & (VEH_DMG_FLAG_ON_FIRE | VEH_DMG_FLAG_WRECKED | VEH_DMG_FLAG_ENGINE_SMOKING))
                 != 0
+            || (self.engine_hp_pct <= 100 && self.engine_hp_pct < 98)
+            || (self.body_hp_pct <= 100 && self.body_hp_pct < 98)
     }
 
     /// Returns a normalized comparison key ignoring the transient `VEH_DMG_FLAG_REPAIRED` pulse bit.
@@ -966,6 +995,8 @@ impl VehDamageSnapshot {
             lights_state_mask: self.lights_state_mask,
             tire_burst_mask: self.tire_burst_mask,
             damage_flags: self.damage_flags & !VEH_DMG_FLAG_REPAIRED,
+            engine_hp_pct: self.engine_hp_pct,
+            body_hp_pct: self.body_hp_pct,
         }
     }
 }
@@ -1179,6 +1210,8 @@ impl CoopEvent {
                 lights_state_mask,
                 tire_burst_mask,
                 damage_flags,
+                engine_hp_pct,
+                body_hp_pct,
             } => {
                 w.patch_u8(6, EVT_VEH_DAMAGE);
                 w.write_u32(*net_ent_id);
@@ -1188,6 +1221,8 @@ impl CoopEvent {
                 w.write_u8(*lights_state_mask);
                 w.write_u8(*tire_burst_mask);
                 w.write_u8(*damage_flags);
+                w.write_u8(*engine_hp_pct);
+                w.write_u8(*body_hp_pct);
             }
             CoopEventKind::VehOwnership {
                 veh_net_id,
@@ -1283,6 +1318,10 @@ impl CoopEvent {
                 w.patch_u8(6, EVT_PEER_KICKED);
                 w.write_u32(*target_peer_id);
                 w.write_u8(u8::from(*banned));
+            }
+            CoopEventKind::ShareWaypoint { pos } => {
+                w.patch_u8(6, EVT_SHARE_WAYPOINT);
+                w.write_f32x3(*pos);
             }
         }
         let plen = w.len().saturating_sub(12).min(255) as u8;
@@ -1667,6 +1706,8 @@ impl CoopEvent {
                 let lights_state_mask = r.read_u8()?;
                 let tire_burst_mask = r.read_u8()?;
                 let damage_flags = r.read_u8()?;
+                let engine_hp_pct = r.read_u8().unwrap_or(255);
+                let body_hp_pct = r.read_u8().unwrap_or(255);
                 CoopEventKind::VehDamage {
                     net_ent_id,
                     doors_broken_mask,
@@ -1675,6 +1716,8 @@ impl CoopEvent {
                     lights_state_mask,
                     tire_burst_mask,
                     damage_flags,
+                    engine_hp_pct,
+                    body_hp_pct,
                 }
             }
             EVT_VEH_OWNERSHIP => {
@@ -1793,6 +1836,13 @@ impl CoopEvent {
                     target_peer_id,
                     banned,
                 }
+            }
+            EVT_SHARE_WAYPOINT => {
+                let pos = r.read_f32x3()?;
+                if !is_valid_pos3(pos) {
+                    return None;
+                }
+                CoopEventKind::ShareWaypoint { pos }
             }
             _ => return None,
         };

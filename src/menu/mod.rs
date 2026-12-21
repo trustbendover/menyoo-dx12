@@ -756,7 +756,7 @@ impl LiveBridge {
             fc_toggle_vk: AtomicU32::new(0x00),
             fc_slow_vk: AtomicU8::new(0x11),
             detached_cam_qe_ud: AtomicBool::new(true),
-            detached_cam_hotkey_vk: AtomicU8::new(0x78),
+            detached_cam_hotkey_vk: AtomicU8::new(0x7A),
             detached_cam_pad_combo: AtomicU8::new(0),
             waypoint_pad_combo: AtomicU8::new(0),
             awaiting_rebind: AtomicBool::new(false),
@@ -2517,6 +2517,7 @@ pub enum Action {
     CoopSendQuickChat(usize),
     CoopSendTeleportInvite,
     CoopAcceptTeleportInvite,
+    CoopShareWaypoint,
     // Wave B v3.3.0 Multiplayer v4 actions
     CoopCreateRoom,
     CoopStartLocalRelayAndRoom,
@@ -12211,6 +12212,7 @@ impl MenyooState {
             | Action::CoopSendQuickChat(_)
             | Action::CoopSendTeleportInvite
             | Action::CoopAcceptTeleportInvite
+            | Action::CoopShareWaypoint
             | Action::CoopCreateRoom
             | Action::CoopStartLocalRelayAndRoom
             | Action::CoopCopyRoomCode
@@ -21249,7 +21251,7 @@ impl MenyooState {
                 self.push_toast(
                     "Free Cam / Spooner Hotkey",
                     "Disabled",
-                    "Disabled F9 Free Cam / Spooner hotkey (saved; F9 now passes straight to the game).",
+                    "Disabled Free Cam / Spooner hotkey (saved; the key now passes straight to the game).",
                     Duration::from_secs(3),
                     false,
                 );
@@ -21367,7 +21369,7 @@ impl MenyooState {
                 self.cfg.freecam_turbo_vk = 0x10;
                 self.cfg.freecam_toggle_vk = 0x00;
                 self.cfg.freecam_slow_vk = 0x11;
-                self.cfg.detached_cam_hotkey_vk = 0x78;
+                self.cfg.detached_cam_hotkey_vk = 0x7A;
                 self.cfg.freecam_auto_hide_hud = true;
                 self.cfg.detached_cam_qe_ud = true;
                 self.pending_rebind = None;
@@ -21624,16 +21626,16 @@ impl MenyooState {
                 }
                 let (sub, body) = if self.cfg.f9_mode == 0 {
                     (
-                        "Object Spooner (Classic F9)",
-                        "F9 now opens Classic Object Spooner Camera (LMB drag, RMB props, F menu).",
+                        "Object Spooner (Classic)",
+                        "Spooner hotkey now opens Classic Object Spooner Camera (LMB drag, RMB props, F menu).",
                     )
                 } else {
                     (
                         "Cinematic Free Cam",
-                        "F9 now opens HUD-free Cinematic Free Cam for photography & filming.",
+                        "Spooner hotkey now opens HUD-free Cinematic Free Cam for photography & filming.",
                     )
                 };
-                self.push_toast("F9 Keybind Mode", sub, body, Duration::from_secs(3), true);
+                self.push_toast("Spooner Keybind Mode", sub, body, Duration::from_secs(3), true);
             }
             Action::ToggleSpoonerCam => {
                 let enabling = !hook::is_spooner_cam_active();
@@ -24426,6 +24428,7 @@ impl MenyooState {
             | Action::CoopSyncSpoonerMap
             | Action::CoopBoardFriendsCar(_)
             | Action::CoopAcceptTeleportInvite
+            | Action::CoopShareWaypoint
             | Action::CoopToggleProximityTrafficSync
             | Action::CoopAdjustNpcSyncCap
             | Action::CoopPasteAndJoinClipboard
@@ -31449,7 +31452,7 @@ mod tests {
             .filter(|it| !it.is_break)
             .map(|it| it.label)
             .collect();
-        assert_eq!(sess_rows.len(), 16, "Session Options must stay clean 16 human rows: {sess_rows:?}");
+        assert_eq!(sess_rows.len(), 17, "Session Options must stay clean 17 human rows: {sess_rows:?}");
         assert_eq!(sess_rows[0], "Display Name");
         assert_eq!(sess_rows[1], "Player UID");
         assert_eq!(sess_rows[2], "Copy Player UID");
@@ -31460,12 +31463,13 @@ mod tests {
         assert_eq!(sess_rows[7], "Friendly Fire (PvP)");
         assert_eq!(sess_rows[8], "Passive Mode");
         assert_eq!(sess_rows[9], "Shared Wanted Level");
-        assert_eq!(sess_rows[10], "Accept Host Summons");
-        assert_eq!(sess_rows[11], "Traffic & Crowds");
-        assert_eq!(sess_rows[12], "Sync Host Save on Join");
-        assert_eq!(sess_rows[13], "HUD & Chat");
-        assert_eq!(sess_rows[14], "Party Modes");
-        assert_eq!(sess_rows[15], "Advanced Network");
+        assert_eq!(sess_rows[10], "Story Wanted Sync");
+        assert_eq!(sess_rows[11], "Accept Host Summons");
+        assert_eq!(sess_rows[12], "Traffic & Crowds");
+        assert_eq!(sess_rows[13], "Sync Host Save on Join");
+        assert_eq!(sess_rows[14], "HUD & Chat");
+        assert_eq!(sess_rows[15], "Party Modes");
+        assert_eq!(sess_rows[16], "Advanced Network");
 
         crate::coop::set_session_mode(crate::coop::CoopSessionMode::SharedWorld);
         s.execute(Action::CoopToggleEmptyWorld, 1);
@@ -32688,7 +32692,7 @@ mod tests {
 
         // 1. Camera -> FreeCam starts with Scorty's Classic Menyoo workflow!
         let fc_items = s.build_items_for(SubmenuId::CameraFreeCam);
-        assert!(fc_items.iter().any(|it| it.label == "Cinematic Free Cam [F9]"));
+        assert!(fc_items.iter().any(|it| it.label == "Cinematic Free Cam [F11]"));
         assert!(fc_items.iter().any(|it| it.label == "Teleport Player to Camera [T]"));
         assert!(fc_items.iter().any(|it| it.label == "Auto-Hide HUD & Menu in Free Cam"));
         assert!(fc_items.iter().any(|it| it.label == "Camera Fly Speed"));
@@ -33533,7 +33537,7 @@ mod tests {
                 .find(|it| it.label == "Disable Free Cam / Spooner Hotkey")
                 .unwrap_or_else(|| panic!("missing Disable Free Cam / Spooner Hotkey in {sub:?}"));
             assert!(row.description.chars().count() <= 88);
-            assert!(matches!(&row.right, ItemRight::Tag(t) if t == "F9"));
+            assert!(matches!(&row.right, ItemRight::Tag(t) if t == "F11"));
         }
         s.cfg.sync_with_config = false;
         s.execute(Action::DisableDetachedCamHotkey, 0);

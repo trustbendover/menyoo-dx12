@@ -724,6 +724,11 @@ pub enum CoopEventKind {
         lights_state_mask: u8,
         tire_burst_mask: u8,
         damage_flags: u8,
+        engine_hp_pct: u8,
+        body_hp_pct: u8,
+    },
+    ShareWaypoint {
+        pos: [f32; 3],
     },
     VehOwnership {
         veh_net_id: u64,
@@ -1181,7 +1186,7 @@ pub struct CoopMissionObjective {
     pub blip_color: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VehDamageSnapshot {
     pub doors_broken_mask: u8,
     pub doors_open_mask: u8,
@@ -1189,6 +1194,23 @@ pub struct VehDamageSnapshot {
     pub lights_state_mask: u8,
     pub tire_burst_mask: u8,
     pub damage_flags: u8,
+    pub engine_hp_pct: u8,
+    pub body_hp_pct: u8,
+}
+
+impl Default for VehDamageSnapshot {
+    fn default() -> Self {
+        Self {
+            doors_broken_mask: 0,
+            doors_open_mask: 0,
+            windows_broken_mask: 0,
+            lights_state_mask: 0,
+            tire_burst_mask: 0,
+            damage_flags: 0,
+            engine_hp_pct: 255,
+            body_hp_pct: 255,
+        }
+    }
 }
 
 impl VehDamageSnapshot {
@@ -1212,6 +1234,8 @@ impl VehDamageSnapshot {
             lights_state_mask: self.lights_state_mask,
             tire_burst_mask: self.tire_burst_mask,
             damage_flags: self.damage_flags & !VEH_DMG_FLAG_REPAIRED,
+            engine_hp_pct: self.engine_hp_pct,
+            body_hp_pct: self.body_hp_pct,
         }
     }
 }
@@ -1473,6 +1497,7 @@ pub struct CoopTickActions {
     pub script_cam_fallback: Option<ScriptCamFallbackCmd>,
     pub world_env_sync: Option<WorldEnvSyncCmd>,
     pub seated_mission_occupants: Option<Vec<WorldSyncSeatedOccupant>>,
+    pub shared_waypoint: Option<(String, [f32; 3])>,
 }
 
 pub type CoopFrameActions = CoopTickActions;
@@ -1523,6 +1548,7 @@ impl Default for CoopTickActions {
             script_cam_fallback: None,
             world_env_sync: None,
             seated_mission_occupants: None,
+            shared_waypoint: None,
         }
     }
 }
@@ -1542,7 +1568,7 @@ pub enum CoopFeedKind {
     HostMigrated = 8,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CoopNametag {
     pub label: String,
     pub screen_x: f32,
@@ -1560,6 +1586,31 @@ pub struct CoopNametag {
     pub armor_pct: u8,
     pub veh_type_icon: u8,
     pub is_story_partner: bool,
+    pub occlusion_alpha: f32,
+}
+
+impl Default for CoopNametag {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            screen_x: 0.0,
+            screen_y: 0.0,
+            distance_m: 0.0,
+            in_vehicle: false,
+            seat_idx: -1,
+            health_pct: 0,
+            peer_id: 0,
+            is_host: false,
+            wanted_level: 0,
+            is_typing: false,
+            is_passive: false,
+            is_dead: false,
+            armor_pct: 0,
+            veh_type_icon: 0,
+            is_story_partner: false,
+            occlusion_alpha: 1.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2188,6 +2239,7 @@ pub fn send_quick_chat(_text: &str) -> bool { false }
 pub fn send_weapon_shot(_start: [f32; 3], _end: [f32; 3], _weapon_hash: u32) -> bool { false }
 #[inline(always)]
 pub fn send_teleport_invite(_pos: [f32; 3]) -> bool { false }
+pub fn send_share_waypoint(_pos: [f32; 3]) -> bool { false }
 #[inline(always)]
 pub fn send_summon_all(_pos: [f32; 3]) -> bool { false }
 #[inline(always)]

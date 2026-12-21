@@ -6053,6 +6053,20 @@
     "Host Save Loaded": "已加载房主存档",
     "Host Story world installed. Reloading Story to match the Host.": "已安装房主剧情世界。正在重新加载剧情以匹配房主。",
     "Your Save Restored": "已恢复你的存档",
-    "Original saves restored on disk. Reloading your Story.": "原始存档已恢复到磁盘。正在重新加载你的剧情。"
+    "Original saves restored on disk. Reloading your Story.": "原始存档已恢复到磁盘。正在重新加载你的剧情。",
+    "Story Wanted Sync": "剧情通缉同步",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Backspace = None).": "电影自由相机全局热键（默认 F11；退格 = 无）。",
+    "Spooner Camera [F11]": "Spooner 相机 [F11]",
+    "Spooner Keybind Mode": "Spooner 按键模式",
+    "Classic Spooner Camera (default F11): LMB drag, RMB props, Scroll pitch, Q/E roll, F menu!": "经典 Spooner 相机（默认 F11）：左键拖动，右键属性，滚轮俯仰，Q/E 翻滚，F 菜单！",
+    "Share My Waypoint": "分享我的路径点",
+    "Sends your pause-map waypoint so friends get the same GPS pin.": "发送你的暂停地图路径点，让好友获得相同的 GPS 标记。",
+    "Cinematic Free Cam [F11]": "电影自由相机 [F11]",
+    "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.": "一键解除并保存，让 Spooner 热键直接交给游戏或其他工具。",
+    "Global key for Classic Spooner / Free Cam (default F11; Bksp or None disables).": "Spooner / 自由相机全局键（默认 F11；退格或无则禁用）。",
+    "Object Spooner (Classic)": "物体编辑器（经典）",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).": "电影自由相机全局热键（默认 F11；Enter = 按下按键）。",
+    "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.": "Spooner 快捷键打开经典物体编辑器或无 HUD 电影自由相机。",
+    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "剧情合作中访客跟随主机通缉星级。自由模式默认保持独立。"
   }
 }

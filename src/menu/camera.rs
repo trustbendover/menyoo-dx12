@@ -481,7 +481,7 @@ impl MenyooState {
                 };
                 items.push(MenuItem::sep("---Classic Cinematic Free Cam---"));
                 items.push(MenuItem::toggle(
-                    "Cinematic Free Cam [F9]",
+                    "Cinematic Free Cam [F11]",
                     self.detached_cam_mode,
                     Action::ToggleDetachedCam,
                     "Detaches camera freely (WASD + Q/E Up/Down, Shift Fast, Ctrl Slow, LB+Right).",
@@ -525,14 +525,14 @@ impl MenyooState {
                     "Free Cam Hotkey",
                     det_key_lbl,
                     Action::RebindFreeCam(9),
-                    "Global toggle hotkey for Cinematic Free Cam (default F9; Enter = press key).",
+                    "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).",
                     true,
                 ));
                 items.push(
                     MenuItem::option(
                         "Disable Free Cam / Spooner Hotkey",
                         Action::DisableDetachedCamHotkey,
-                        "1-click unbind & save so F9 passes straight to the game or other tools.",
+                        "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.",
                         true,
                     )
                     .with_tag(if self.cfg.detached_cam_hotkey_vk == 0 {
@@ -544,13 +544,13 @@ impl MenyooState {
                 let f9_mode_lbl = if self.cfg.f9_mode == 1 {
                     "Cinematic Free Cam"
                 } else {
-                    "Object Spooner (Classic F9)"
+                    "Object Spooner (Classic)"
                 };
                 items.push(MenuItem::slider(
-                    "F9 Keybind Mode",
+                    "Spooner Keybind Mode",
                     f9_mode_lbl.into(),
                     Action::CycleF9Mode,
-                    "Choose whether F9 opens Classic Object Spooner Camera or HUD-free Cinematic Free Cam.",
+                    "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.",
                     true,
                 ));
                 let det_pad_lbl = match self.cfg.detached_cam_pad_combo.min(3) {

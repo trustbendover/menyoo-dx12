@@ -6053,6 +6053,20 @@
     "Host Save Loaded": "Host kaydi yuklendi",
     "Host Story world installed. Reloading Story to match the Host.": "Host hikaye dunyasi kuruldu. Host ile eslesmek icin hikaye yeniden yukleniyor.",
     "Your Save Restored": "Kaydiniz geri yuklendi",
-    "Original saves restored on disk. Reloading your Story.": "Orijinal kayitlar diske geri yuklendi. Hikayeniz yeniden yukleniyor."
+    "Original saves restored on disk. Reloading your Story.": "Orijinal kayitlar diske geri yuklendi. Hikayeniz yeniden yukleniyor.",
+    "Story Wanted Sync": "Hikaye aranma eşitle",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Backspace = None).": "Sinematik serbest kamera genel tuşu (varsayılan F11; Backspace = Yok).",
+    "Spooner Camera [F11]": "Spooner kamerası [F11]",
+    "Spooner Keybind Mode": "Spooner tuş modu",
+    "Classic Spooner Camera (default F11): LMB drag, RMB props, Scroll pitch, Q/E roll, F menu!": "Klasik Spooner kamerası (varsayılan F11): sol tık sürükle, sağ tık özellik, tekerlek, Q/E, F menü!",
+    "Share My Waypoint": "İşaretimi paylaş",
+    "Sends your pause-map waypoint so friends get the same GPS pin.": "Duraklatma haritası işaretini gönderir, arkadaşlar aynı GPS noktasını alır.",
+    "Cinematic Free Cam [F11]": "Sinematik serbest kamera [F11]",
+    "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.": "Spooner tuşunun oyuna veya diğer araçlara gitmesi için tek tıkla kaldırıp kaydet.",
+    "Global key for Classic Spooner / Free Cam (default F11; Bksp or None disables).": "Spooner / serbest kamera genel tuşu (varsayılan F11; Backspace veya Yok kapatır).",
+    "Object Spooner (Classic)": "Object Spooner (Klasik)",
+    "Global toggle hotkey for Cinematic Free Cam (default F11; Enter = press key).": "Sinematik serbest kamera genel tuşu (varsayılan F11; Enter = tuşa bas).",
+    "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.": "Spooner tuşu klasik Object Spooner veya HUD'suz sinematik serbest kamerayı açar.",
+    "Story guests follow Host wanted stars. Free-Roam stays independent by default.": "Hikayede konuklar host aranma yıldızlarını izler. Serbest dolaşım varsayılan olarak bağımsız kalır."
   }
 }

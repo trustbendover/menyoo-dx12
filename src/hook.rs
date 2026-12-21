@@ -5524,6 +5524,9 @@ struct CoopPeerLocoEntry {
 }
 
 static COOP_WORLD_SYNC_ENTS: Mutex<Vec<CoopWorldSyncSlot>> = Mutex::new(Vec::new());
+static COOP_PENDING_WORLD_SYNC: Mutex<Option<Vec<crate::coop::WorldSyncEntity>>> = Mutex::new(None);
+static GUEST_MISSION_START_TOASTED: AtomicBool = AtomicBool::new(false);
+static COOP_WEATHER_BLEND: Mutex<(i32, i32, f32)> = Mutex::new((-1, -1, 1.0));
 /// Reusable single-pass per-frame scratch buffer of nearby `(CVehicle*, pos)` entries so
 /// World-Sync collision checks run in O(N) L1-cache math instead of full vehicle pool scans!
 static COOP_WS_VEH_SCAN_SCRATCH: Mutex<Vec<(u64, [f32; 3])>> = Mutex::new(Vec::new());
@@ -31332,6 +31335,57 @@ pub(crate) fn resolve_weather_rain_override_intensity(target_name: Option<&str>)
 /// game's own `SET_WEATHER_TYPE_NOW_PERSIST` at `0x03e95175` with bit 1 CLEAR so `0x01d906e0` runs
 /// its full region VFX / hurricane dust-debris rebuild at `0x01d9081b`!), and sets native rain,
 /// surface road wetness, and standing puddle levels for wet/dry weathers (`@niko.f`).
+/// Steps guest clock toward the host by at most 2 minutes per tick so time-of-day
+/// changes feel continuous instead of snapping.
+pub(crate) fn step_coop_clock_toward(cur_h: i32, cur_m: i32, tgt_h: i32, tgt_m: i32) -> (i32, i32) {
+    let cur = cur_h.rem_euclid(24) * 60 + cur_m.rem_euclid(60);
+    let tgt = tgt_h.rem_euclid(24) * 60 + tgt_m.rem_euclid(60);
+    let mut delta = tgt - cur;
+    if delta > 720 {
+        delta -= 1440;
+    } else if delta < -720 {
+        delta += 1440;
+    }
+    if delta.abs() <= 2 {
+        return (tgt / 60, tgt % 60);
+    }
+    let next = (cur + delta.signum() * 2).rem_euclid(1440);
+    (next / 60, next % 60)
+}
+
+fn apply_coop_weather_smooth(
+    base: u64,
+    rvas: &RvaTable,
+    current_id: i32,
+    target_id: i32,
+    rain_level: f32,
+    dt_s: f32,
+) {
+    if target_id < 0 {
+        return;
+    }
+    let Ok(mut blend) = COOP_WEATHER_BLEND.try_lock() else {
+        if target_id != current_id {
+            apply_force_weather_with_precip(base, rvas, current_id, target_id, 1.0, true);
+        }
+        return;
+    };
+    if blend.1 != target_id {
+        blend.0 = if current_id >= 0 { current_id } else { target_id };
+        blend.1 = target_id;
+        blend.2 = 0.0;
+    }
+    if blend.0 == blend.1 && rain_level <= 0.01 && target_id == current_id {
+        return;
+    }
+    let dt = if dt_s.is_finite() { dt_s.clamp(0.004, 0.1) } else { 1.0 / 60.0 };
+    blend.2 = (blend.2 + dt / 3.0).clamp(0.0, 1.0);
+    apply_force_weather_with_precip(base, rvas, blend.0, blend.1, blend.2.max(rain_level.min(1.0)), true);
+    if blend.2 >= 0.999 {
+        blend.0 = blend.1;
+    }
+}
+
 fn apply_force_weather_with_precip(
     base: u64,
     rvas: &RvaTable,
@@ -81840,6 +81894,29 @@ fn read_veh_damage_snapshot(
     if smoking {
         snap.damage_flags |= crate::coop::VEH_DMG_FLAG_ENGINE_SMOKING;
     }
+    if rvas.fn_get_veh_damage_comp != 0 {
+        let get_vdc: extern "system" fn(u32) -> u64 =
+            unsafe { std::mem::transmute((base + rvas.fn_get_veh_damage_comp) as usize) };
+        let vdc = get_vdc(ent_id);
+        if vdc > 0x10000 {
+            let ehp_cur = trainer::safe_read::<f32>((vdc + 0xa4) as usize).unwrap_or(0.0);
+            let ehp_max = trainer::safe_read::<f32>((vdc + 0xa8) as usize).unwrap_or(0.0);
+            if ehp_max.is_finite() && ehp_max > 1.0 && ehp_cur.is_finite() {
+                snap.engine_hp_pct = ((ehp_cur / ehp_max) * 100.0).clamp(0.0, 100.0).round() as u8;
+            }
+        }
+    }
+    let (body_cur, body_max) = read_entity_health_pair(base, rvas, veh);
+    if body_max.is_finite() && body_max > 1.0 && body_cur.is_finite() {
+        snap.body_hp_pct = ((body_cur / body_max) * 100.0).clamp(0.0, 100.0).round() as u8;
+    }
+    if rvas.fn_veh_has_broken_frag_bits != 0 {
+        let has_broken: extern "system" fn(u32) -> u8 =
+            unsafe { std::mem::transmute((base + rvas.fn_veh_has_broken_frag_bits) as usize) };
+        if has_broken(ent_id) != 0 {
+            snap.windows_broken_mask |= 0x01;
+        }
+    }
     snap
 }
 
@@ -82011,6 +82088,39 @@ fn apply_remote_veh_damage_snapshot(
         }
     } else if prev_fire && !now_fire {
         let _ = stop_entity_fire_safe(base, rvas, veh);
+    }
+
+    // 8. Newly broken windows / glass fragments (rising-edge mask; repair path restores glass).
+    let newly_broken_windows = crate::coop::newly_set_damage_bits(
+        prev_applied.windows_broken_mask,
+        incoming.windows_broken_mask,
+        0xFF,
+    );
+    if newly_broken_windows != 0 {
+        call_damage_proof(base, rvas, veh, false);
+    }
+
+    // 9. Numeric engine / body health (optional trailing EVT_VEH_DAMAGE bytes; 255 = unknown).
+    if incoming.engine_hp_pct <= 100
+        && rvas.fn_get_veh_damage_comp != 0
+        && let Some(ent_id) = trainer::safe_read::<u32>((veh + rvas.ped_entity_id) as usize)
+        && ent_id != 0
+    {
+        let get_vdc: extern "system" fn(u32) -> u64 =
+            unsafe { std::mem::transmute((base + rvas.fn_get_veh_damage_comp) as usize) };
+        let vdc = get_vdc(ent_id);
+        if vdc > 0x10000
+            && let Some(ehp_max) = trainer::safe_read::<f32>((vdc + 0xa8) as usize)
+            && ehp_max.is_finite()
+            && ehp_max > 1.0
+            && let Some(ehp_cur) = trainer::safe_read::<f32>((vdc + 0xa4) as usize)
+            && ehp_cur.is_finite()
+        {
+            let target = ehp_max * (f32::from(incoming.engine_hp_pct) / 100.0);
+            if ehp_cur - target >= 4.0 {
+                let _ = trainer::safe_write::<f32>((vdc + 0xa4) as usize, target.max(-400.0));
+            }
+        }
     }
 
     *prev_applied = incoming.steady_state();
@@ -91803,7 +91913,10 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     crate::coop::release_local_vehicle_ownership(prev_claimed);
                 }
             }
-            if seat_idx <= 0 && tick % 6 == 0 {
+            let shared_ride = crate::coop::ride_along_peer_id() != 0
+                || crate::coop::status().peer_count > 0 && seat_idx <= 0;
+            let dmg_period = if shared_ride { 3 } else { 6 };
+            if seat_idx <= 0 && tick % dmg_period == 0 {
                 let player_radio = read_local_player_radio_station_hash(base, rvas);
                 let radio_hash = if player_radio != 0 {
                     player_radio
@@ -91811,7 +91924,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     read_veh_radio_station_direct(base, rvas, lv)
                 };
                 crate::coop::report_local_veh_radio(radio_hash);
-                let dmg_snap = read_veh_damage_snapshot(base, rvas, lv, false);
+                let dmg_snap = read_veh_damage_snapshot(base, rvas, lv, true);
                 let _ = crate::coop::submit_local_veh_damage(lv, dmg_snap);
             }
         } else {
@@ -91841,7 +91954,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     })
                     .unwrap_or(0);
                 if nearby_parked_v > 0x10000 {
-                    let dmg_snap = read_veh_damage_snapshot(base, rvas, nearby_parked_v, false);
+                    let dmg_snap = read_veh_damage_snapshot(base, rvas, nearby_parked_v, true);
                     let _ = crate::coop::submit_local_veh_damage(nearby_parked_v, dmg_snap);
                 } else {
                     let _ = crate::coop::submit_local_veh_damage(
@@ -92042,7 +92155,11 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 }
             }
         }
-        step_coop_native_remote_player_blips(base, rvas, &actions.peers, tick);
+        if crate::coop::should_draw_minimap_blips() {
+            step_coop_native_remote_player_blips(base, rvas, &actions.peers, tick);
+        } else {
+            clear_coop_native_remote_player_blips(base, rvas);
+        }
     }
     let mut local_veh = cur_veh.unwrap_or(0);
     // Co-Op Per-Vehicle Radio Sync (`EVT_VEH_RADIO`): when riding passenger in a remote driver's
@@ -92535,13 +92652,14 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     if let Some(env) = actions.world_env_sync.take() {
         let eh = i32::from(env.hour).rem_euclid(24);
         let em = i32::from(env.minute).rem_euclid(60);
-        if eh != i32::from(hour) || em != i32::from(minute) {
+        let (nh, nm) = step_coop_clock_toward(i32::from(hour), i32::from(minute), eh, em);
+        if nh != i32::from(hour) || nm != i32::from(minute) {
             if rvas.fn_clock_set_time != 0 {
                 let f: extern "system" fn(i32, i32, i32) =
                     unsafe { std::mem::transmute((base + rvas.fn_clock_set_time) as usize) };
-                f(eh, em, 0);
+                f(nh, nm, 0);
             } else {
-                let _ = trainer::direct_set_clock_time(base, rvas, eh, em, 0);
+                let _ = trainer::direct_set_clock_time(base, rvas, nh, nm, 0);
             }
         }
         let _ = trainer::direct_set_clock_paused(base, rvas, env.clock_paused);
@@ -92549,32 +92667,29 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         if SNOW_COVERAGE_ACTIVE.load(Ordering::Relaxed) != env.snow_active {
             apply_snow_coverage(base, rvas, want_snow);
         }
-        if env.weather_id != weather_id || env.rain_level > 0.01 {
-            apply_force_weather_with_precip(
-                base,
-                rvas,
-                env.weather_id,
-                env.weather_id,
-                env.rain_level,
-                true,
-            );
-        }
+        apply_coop_weather_smooth(base, rvas, weather_id, env.weather_id, env.rain_level, actions.tick_dt_s);
     } else {
         if let Some((h, m)) = actions.sync_clock
             && (h.rem_euclid(24) != i32::from(hour) || m.rem_euclid(60) != i32::from(minute))
         {
+            let (nh, nm) = step_coop_clock_toward(
+                i32::from(hour),
+                i32::from(minute),
+                h.rem_euclid(24),
+                m.rem_euclid(60),
+            );
             if rvas.fn_clock_set_time != 0 {
                 let f: extern "system" fn(i32, i32, i32) =
                     unsafe { std::mem::transmute((base + rvas.fn_clock_set_time) as usize) };
-                f(h.rem_euclid(24), m.rem_euclid(60), 0);
+                f(nh, nm, 0);
             } else {
-                let _ = trainer::direct_set_clock_time(base, rvas, h, m, 0);
+                let _ = trainer::direct_set_clock_time(base, rvas, nh, nm, 0);
             }
         }
-        if let Some(wid) = actions.sync_weather
-            && wid != weather_id
-        {
-            apply_force_weather_with_precip(base, rvas, wid, wid, 0.0, true);
+        if let Some(wid) = actions.sync_weather {
+            apply_coop_weather_smooth(base, rvas, weather_id, wid, 0.0, actions.tick_dt_s);
+        } else {
+            apply_coop_weather_smooth(base, rvas, weather_id, weather_id, 0.0, actions.tick_dt_s);
         }
     }
 
@@ -92629,6 +92744,17 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 );
             }
         }
+    }
+
+    if let Some((from_name, wp)) = actions.shared_waypoint.take()
+        && wp.iter().all(|c| c.is_finite())
+        && wp[0].hypot(wp[1]) > 1.0
+    {
+        apply_set_new_waypoint(base, rvas, wp);
+        push_coop_toast(
+            "Online Co-Op".to_owned(),
+            format!("{from_name} shared a waypoint — GPS updated"),
+        );
     }
 
     // Sync Story Mode Co-Op / Shared Wanted level immediately and update `CACHED_COOP_WANTED`
@@ -96963,10 +97089,20 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     let now_ws = Instant::now();
     let now_ws_ms32 = hook_monotonic_ms() as u32;
     let max_ws_slots = (max_ws_vehs + max_ws_peds).max(16);
-    if let Some(ents) = actions.world_sync_entities {
+    let pending_ws = COOP_PENDING_WORLD_SYNC
+        .try_lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    if let Some(ents) = actions.world_sync_entities.or(pending_ws) {
         let mut stale_ptrs: Vec<u64> = Vec::new();
         let mut expired_ws_pins: Vec<(bool, u64)> = Vec::new();
-        if let Ok(mut ws) = COOP_WORLD_SYNC_ENTS.try_lock() {
+        let ws_lock = COOP_WORLD_SYNC_ENTS.try_lock();
+        if ws_lock.is_err() {
+            if let Ok(mut pending) = COOP_PENDING_WORLD_SYNC.try_lock() {
+                *pending = Some(ents.clone());
+            }
+        }
+        if let Ok(mut ws) = ws_lock {
             // Pass 1: Update already-tracked slots FIRST (preserving live entities & resetting slots
             // whose `model_hash` changed so Guest respawns the true model!).
             let mut new_incoming: Vec<&crate::coop::WorldSyncEntity> = Vec::new();
@@ -97332,7 +97468,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                             && let Some((cur_hp, max_hp)) = read_ped_health(base, rvas, slot.ent_ptr)
                         {
                             let target_hp = max_hp * (f32::from(st.health_pct) / 100.0);
-                            if cur_hp - target_hp >= 5.0 {
+                            let hp_gate = if slot.is_mission { 1.0 } else { 5.0 };
+                            if cur_hp - target_hp >= hp_gate {
                                 let _ = apply_network_damage_to_ped(base, rvas, slot.ent_ptr, cur_hp - target_hp, false);
                                 let post_hp = read_ped_health(base, rvas, slot.ent_ptr)
                                     .map(|(h, _)| h)
@@ -97535,11 +97672,14 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                         &mut rep_latched,
                         cmd.snap,
                     );
-                    if let Some(e) = vd_map.iter_mut().find(|(id, _, _, _)| *id == cmd.peer_id) {
-                        e.1 = target_veh;
+                    if let Some(e) = vd_map
+                        .iter_mut()
+                        .find(|(id, vp, _, _)| *id == cmd.peer_id && *vp == target_veh)
+                    {
                         e.2 = prev_applied;
                         e.3 = rep_latched;
                     } else {
+                        vd_map.retain(|(id, _, _, _)| *id != cmd.peer_id);
                         vd_map.push((cmd.peer_id, target_veh, prev_applied, rep_latched));
                     }
                 }
@@ -107989,7 +108129,24 @@ fn apply_guest_mission_lifecycle_cmd(
         clear_guest_mission_objects(base, rvas);
         clear_guest_seated_mission_occupants(base, rvas, ped);
         clear_guest_interior_pins(base, rvas);
+        if GUEST_MISSION_START_TOASTED.swap(false, Ordering::AcqRel) {
+            push_coop_toast(
+                "Story Co-Op".to_owned(),
+                "Host mission ended — free roam restored".to_owned(),
+            );
+        }
         return;
+    }
+    if retry_edge {
+        push_coop_toast(
+            "Story Co-Op".to_owned(),
+            "Host retried the checkpoint — catching up".to_owned(),
+        );
+    } else if cmd.active && !GUEST_MISSION_START_TOASTED.swap(true, Ordering::AcqRel) {
+        push_coop_toast(
+            "Story Co-Op".to_owned(),
+            "Host started a mission — follow the objective blip".to_owned(),
+        );
     }
     if retry_edge {
         if let Ok(mut ws) = COOP_WORLD_SYNC_ENTS.try_lock() {
@@ -108104,7 +108261,7 @@ fn uninstall_set_mission_flag_hook() {
 fn step_guest_story_mission_lock(base: u64, rvas: &RvaTable, tick: u64) {
     let is_story_guest = crate::coop::is_active()
         && !crate::coop::is_world_sync_authority()
-        && crate::coop::is_story_coop_mode();
+        && (crate::coop::is_story_coop_mode() || crate::coop::story_sync_enabled());
     if !is_story_guest {
         restore_guest_story_mission_lock(base, rvas);
         return;
@@ -127377,6 +127534,10 @@ mod tests {
 
     #[test]
     fn v432_coop_sync_and_vehicle_crash_guards() {
+        assert_eq!(step_coop_clock_toward(10, 0, 10, 1), (10, 1));
+        assert_eq!(step_coop_clock_toward(10, 0, 12, 0), (10, 2));
+        assert_eq!(step_coop_clock_toward(23, 59, 0, 1), (0, 1));
+
         // 1. 50x duplicate mission object spawn gate (60-tick async locate window, max 2 attempts).
         assert!(!should_spawn_guest_mission_object(0x100_0000, 0, 100, 0)); // already live
         assert!(!should_spawn_guest_mission_object(0, 100, 130, 1)); // within 60-tick window
