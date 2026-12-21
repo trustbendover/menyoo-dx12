@@ -6073,6 +6073,26 @@
     "Rejoin Previous Session": "Rientra nella sessione precedente",
     "Rejoins the last Co-Op lobby saved before a crash or disconnect.": "Rientra nell'ultima lobby Co-Op salvata prima di un crash o disconnect.",
     "Cancel Rejoin": "Annulla rientro",
-    "Stops automatic reconnect attempts and stays offline.": "Interrompe i tentativi automatici e resta offline."
+    "Stops automatic reconnect attempts and stays offline.": "Interrompe i tentativi automatici e resta offline.",
+    "Co-Op Heists": "Colpi co-op",
+    "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.": "Regista dinamico, convoglio, caveau, auto esotica e rifornimenti.",
+    "Dynamic Heist Director": "Regista dei colpi",
+    "Host auto-starts a heist on the chosen interval while the session is live.": "L'host avvia un colpo automatico all'intervallo scelto.",
+    "Director Interval": "Intervallo regista",
+    "How often the Director offers the next heist: 5, 8, or 12 minutes.": "Ogni quanto il regista propone il colpo: 5, 8 o 12 minuti.",
+    "Active Heist": "Colpo attivo",
+    "Live heist type, phase, and shared GPS objective.": "Tipo, fase e obiettivo GPS condiviso del colpo.",
+    "Start Armored Convoy": "Avvia convoglio blindato",
+    "Ambush the money truck, grab the loot, and reach the drop-off.": "Tendete un'imboscata, prendete il bottino e andate alla consegna.",
+    "Start Vault / Stash Raid": "Avvia raid al caveau",
+    "Clear the stash, crack it together, then escape to the drop-off.": "Ripulite il deposito, apritelo insieme e fuggite alla consegna.",
+    "Start Exotic Car Heist": "Avvia colpo auto esotica",
+    "Steal the guarded exotic and deliver it with as little damage as possible.": "Rubate l'esotica sorvegliata e consegnatela con pochi danni.",
+    "Start Contraband Drop": "Avvia lancio contrabbando",
+    "Hold the drop zone, grab the crates, and escape to the drop-off.": "Tenete la zona, prendete le casse e fuggite alla consegna.",
+    "Start Random Heist": "Avvia colpo casuale",
+    "Director picks one of the four heist types at a safe distance.": "Il regista sceglie uno dei quattro colpi a distanza sicura.",
+    "Abort / Clean Up Active Heist": "Annulla colpo attivo",
+    "Stops the active heist and removes its spawned vehicles and guards.": "Ferma il colpo e rimuove veicoli e guardie generati."
   }
 }

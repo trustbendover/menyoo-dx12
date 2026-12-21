@@ -6072,6 +6072,26 @@
     "Rejoin Previous Session": "重新加入上次会话",
     "Rejoins the last Co-Op lobby saved before a crash or disconnect.": "重新加入崩溃或断线前保存的上一个合作大厅。",
     "Cancel Rejoin": "取消重新加入",
-    "Stops automatic reconnect attempts and stays offline.": "停止自动重连并保持离线。"
+    "Stops automatic reconnect attempts and stays offline.": "停止自动重连并保持离线。",
+    "Co-Op Heists": "合作抢劫",
+    "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.": "动态抢劫导演、车队、金库、超跑与补给任务。",
+    "Dynamic Heist Director": "动态抢劫导演",
+    "Host auto-starts a heist on the chosen interval while the session is live.": "会话进行中时，主机会按所选间隔自动开始抢劫。",
+    "Director Interval": "导演间隔",
+    "How often the Director offers the next heist: 5, 8, or 12 minutes.": "导演提供下一次抢劫的间隔：5、8 或 12 分钟。",
+    "Active Heist": "进行中的抢劫",
+    "Live heist type, phase, and shared GPS objective.": "当前抢劫类型、阶段与共享 GPS 目标。",
+    "Start Armored Convoy": "开始装甲车队伏击",
+    "Ambush the money truck, grab the loot, and reach the drop-off.": "伏击运钞车，夺取赃物并抵达交货点。",
+    "Start Vault / Stash Raid": "开始金库突袭",
+    "Clear the stash, crack it together, then escape to the drop-off.": "清场后一起破解金库，再逃往交货点。",
+    "Start Exotic Car Heist": "开始超跑抢劫",
+    "Steal the guarded exotic and deliver it with as little damage as possible.": "偷走受保护的超跑，并尽量完好地送达。",
+    "Start Contraband Drop": "开始违禁品空投",
+    "Hold the drop zone, grab the crates, and escape to the drop-off.": "守住空投区，拿走箱子并逃往交货点。",
+    "Start Random Heist": "开始随机抢劫",
+    "Director picks one of the four heist types at a safe distance.": "导演会在安全距离选择四种抢劫之一。",
+    "Abort / Clean Up Active Heist": "中止并清理当前抢劫",
+    "Stops the active heist and removes its spawned vehicles and guards.": "停止当前抢劫并移除生成的车辆与守卫。"
   }
 }

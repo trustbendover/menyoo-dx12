@@ -288,6 +288,56 @@ impl MenyooState {
                     "Display name, privacy, PvP, traffic/NPCs, HUD, chat & network.",
                     true,
                 ));
+                items.push(MenuItem::submenu(
+                    "Co-Op Heists",
+                    SubmenuId::CoopHeists,
+                    "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.",
+                    true,
+                ));
+            }
+
+            SubmenuId::CoopHeists => {
+                let host = crate::coop::is_world_sync_authority() || crate::coop::status().mode == crate::coop::COOP_MODE_HOST;
+                let live = crate::coop::is_active();
+                items.push(MenuItem::sep("---Co-Op Heists---"));
+                items.push(MenuItem::toggle(
+                    "Dynamic Heist Director",
+                    crate::coop::director_enabled(),
+                    Action::CoopToggleHeistDirector,
+                    "Host auto-starts a heist on the chosen interval while the session is live.",
+                    live && host,
+                ));
+                items.push(MenuItem::slider(
+                    "Director Interval",
+                    format!("{} min", crate::coop::director_interval_min()),
+                    Action::CoopCycleHeistInterval,
+                    "How often the Director offers the next heist: 5, 8, or 12 minutes.",
+                    live && host,
+                ));
+                let snap = crate::coop::current_heist_snapshot();
+                if snap.phase != 0 {
+                    items.push(MenuItem::tag(
+                        "Active Heist",
+                        crate::coop::heist_kind_name(snap.kind).to_owned(),
+                        "Live heist type, phase, and shared GPS objective.",
+                        true,
+                    ));
+                }
+                for (label, kind, desc) in [
+                    ("Start Armored Convoy", crate::coop::HEIST_KIND_CONVOY, "Ambush the money truck, grab the loot, and reach the drop-off."),
+                    ("Start Vault / Stash Raid", crate::coop::HEIST_KIND_VAULT, "Clear the stash, crack it together, then escape to the drop-off."),
+                    ("Start Exotic Car Heist", crate::coop::HEIST_KIND_CAR, "Steal the guarded exotic and deliver it with as little damage as possible."),
+                    ("Start Contraband Drop", crate::coop::HEIST_KIND_DROP, "Hold the drop zone, grab the crates, and escape to the drop-off."),
+                    ("Start Random Heist", crate::coop::HEIST_KIND_RANDOM, "Director picks one of the four heist types at a safe distance."),
+                ] {
+                    items.push(MenuItem::option(label, Action::CoopStartHeist(kind), desc, live && host));
+                }
+                items.push(MenuItem::option(
+                    "Abort / Clean Up Active Heist",
+                    Action::CoopAbortHeist,
+                    "Stops the active heist and removes its spawned vehicles and guards.",
+                    live && host && crate::coop::heist_is_active(),
+                ));
             }
 
             SubmenuId::CoopPlayers => {
@@ -2718,6 +2768,64 @@ impl MenyooState {
                     "Stopped synced Chaos Randomizer cleanly.",
                     Duration::from_secs(3),
                     false,
+                );
+            }
+            Action::CoopToggleHeistDirector => {
+                let next = !crate::coop::director_enabled();
+                crate::coop::set_director_enabled(next);
+                self.push_toast(
+                    "Co-Op Heists",
+                    if next { "Director On" } else { "Director Off" },
+                    if next {
+                        "Dynamic Heist Director will offer the next job on the interval."
+                    } else {
+                        "Dynamic Heist Director stopped. Manual starts still work."
+                    },
+                    Duration::from_secs(3),
+                    true,
+                );
+            }
+            Action::CoopCycleHeistInterval => {
+                let mins = crate::coop::cycle_director_interval();
+                self.push_toast(
+                    "Co-Op Heists",
+                    "Director Interval",
+                    &format!("Next automatic heist offer every {mins} minutes."),
+                    Duration::from_secs(3),
+                    true,
+                );
+            }
+            Action::CoopStartHeist(kind) => {
+                let pos = self.world.player_xyz.unwrap_or([120.0, -200.0, 30.0]);
+                if crate::coop::start_heist(kind, &[pos], vec![]) {
+                    let snap = crate::coop::current_heist_snapshot();
+                    let _ = hook::enqueue(MainThreadCmd::SetNewWaypoint(snap.target_pos));
+                    self.push_toast(
+                        "Co-Op Heists",
+                        crate::coop::heist_kind_name(snap.kind),
+                        "Heist marked on GPS. Reach the site with your crew.",
+                        Duration::from_secs(4),
+                        true,
+                    );
+                } else {
+                    sound::play(MenuSound::Error);
+                    self.push_toast(
+                        "Co-Op Heists",
+                        "Cannot Start",
+                        "Host a live session and finish or abort the current heist first.",
+                        Duration::from_secs(4),
+                        false,
+                    );
+                }
+            }
+            Action::CoopAbortHeist => {
+                let _ = crate::coop::abort_heist();
+                self.push_toast(
+                    "Co-Op Heists",
+                    "Heist Aborted",
+                    "Active heist cleaned up.",
+                    Duration::from_secs(3),
+                    true,
                 );
             }
             Action::CoopStartStreetRace => {

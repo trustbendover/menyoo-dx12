@@ -86676,6 +86676,101 @@ fn apply_coop_summon_all_friends(base: u64, rvas: &RvaTable) {
 
 /// Party Mode 2: starts an Instant Waypoint Street Race (`3... 2... 1... GO!`) to the active Pause Map waypoint.
 /// If no waypoint is set or the active blip is `< 30.0 m` away, projects a clean `250 m` finish line ahead!
+#[cfg(feature = "coop")]
+fn heist_vehicle_hash(base: u64, rvas: &RvaTable, needles: &[&str], fallback: u64) -> u64 {
+    let catalog = trainer::scan_live_vehicle_catalog(base, rvas);
+    for needle in needles {
+        if let Some(entry) = catalog.iter().find(|e| {
+            e.model_name.to_ascii_lowercase().contains(needle)
+                || e.name.to_ascii_lowercase().contains(needle)
+        }) {
+            return entry.hash64;
+        }
+    }
+    fallback
+}
+
+#[cfg(feature = "coop")]
+fn apply_coop_heist_world(base: u64, rvas: &RvaTable) {
+    static HEIST_PTRS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    if crate::coop::take_heist_cleanup_request() {
+        let ptrs = HEIST_PTRS
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if !ptrs.is_empty() {
+            let local_ped = read_local_ped(base, rvas).unwrap_or(0);
+            despawn_coop_entities(base, rvas, &ptrs, local_ped, 0, &[]);
+        }
+    }
+    if let Some(snap) = crate::coop::take_heist_spawn_request() {
+        let (veh_needles, veh_fallback): (&[&str], u64) = match snap.kind {
+            crate::coop::HEIST_KIND_CONVOY => (&["stockade", "riot", "brickade"], 0),
+            crate::coop::HEIST_KIND_CAR => (&["adder", "zentorno", "t20", "entityxf"], 0),
+            crate::coop::HEIST_KIND_DROP => (&["mule", "burrito", "rumpo"], 0),
+            _ => (&["kuruma", "schafter", "baller"], 0),
+        };
+        let veh_hash = heist_vehicle_hash(base, rvas, veh_needles, veh_fallback);
+        if veh_hash != 0 {
+            start_vehicle_spawn_ex(
+                base,
+                rvas,
+                veh_hash,
+                true,
+                false,
+                Some(VehPostSpawn::ServerPlaced {
+                    pos: snap.target_pos,
+                    heading_deg: 90.0,
+                }),
+            );
+        }
+        if snap.kind == crate::coop::HEIST_KIND_CONVOY {
+            let escort = heist_vehicle_hash(base, rvas, &["kuruma", "granger", "baller"], 0);
+            if escort != 0 {
+                start_vehicle_spawn_ex(
+                    base,
+                    rvas,
+                    escort,
+                    true,
+                    false,
+                    Some(VehPostSpawn::ServerPlaced {
+                        pos: [snap.target_pos[0] + 6.0, snap.target_pos[1] - 4.0, snap.target_pos[2]],
+                        heading_deg: 90.0,
+                    }),
+                );
+            }
+        }
+        let guard_hash = {
+            let def = DEFAULT_PED_MODEL_HASH.load(Ordering::Relaxed);
+            if def != 0 { def } else { 0 }
+        };
+        if guard_hash != 0 {
+            for i in 0..3 {
+                let pos = [
+                    snap.target_pos[0] + 2.0 + i as f32,
+                    snap.target_pos[1] + 2.0,
+                    snap.target_pos[2],
+                ];
+                spooner_spawn_ped_placed(
+                    base, rvas, guard_hash, pos, 180.0, true, false, false, false, true, true, 255,
+                );
+            }
+        }
+        let spawned = SP_LAST_SPAWNED_VEH_PTR.load(Ordering::Acquire);
+        if spawned > 0x10000
+            && let Ok(mut ptrs) = HEIST_PTRS.lock()
+        {
+            ptrs.push(spawned);
+        }
+    }
+    if let Some((_id, cut)) = crate::coop::take_heist_payout() {
+        let _ = enqueue(MainThreadCmd::AddStoryCash {
+            amount: i64::from(cut),
+            bank: false,
+        });
+    }
+}
+
 fn apply_coop_start_street_race(base: u64, rvas: &RvaTable) {
     if !crate::coop::is_active() {
         push_coop_toast(
@@ -91968,6 +92063,11 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
 
     let mut actions = crate::coop::tick_network_and_peers(&local_frame);
+    #[cfg(feature = "coop")]
+    {
+        crate::coop::tick_coop_heist(&local_frame, &mut actions);
+        apply_coop_heist_world(base, rvas);
+    }
     #[cfg(feature = "coop")]
     process_coop_save_reload(base, rvas);
     let tick_dt_s = clamp_coop_tick_dt_s(actions.tick_dt_s);

@@ -25,6 +25,20 @@ use std::time::{Duration, Instant};
 
 #[path = "coop_rejoin.rs"]
 mod rejoin;
+#[path = "coop_heist.rs"]
+mod heist;
+pub use heist::{
+    abort_heist, current_heist_snapshot, cycle_director_interval, director_enabled,
+    director_interval_min, heist_hud_snapshot, heist_is_active, heist_kind_name, reset_heist_session,
+    set_director_enabled, start_heist, take_heist_cleanup_request, take_heist_payout,
+    take_heist_spawn_request, HeistHudSnapshot, HEIST_KIND_CAR, HEIST_KIND_CONVOY, HEIST_KIND_DROP,
+    HEIST_KIND_RANDOM, HEIST_KIND_VAULT, HEIST_PHASE_ESCAPE,
+};
+
+/// Host heist director + phase pump. Call after `tick_network_and_peers` releases the runtime lock.
+pub fn tick_coop_heist(local: &LocalCoopFrame, actions: &mut CoopTickActions) {
+    heist::tick_host_heist(local, actions);
+}
 pub use rejoin::{
     auto_rejoin_attempts, auto_rejoin_backoff_ms, cancel_auto_rejoin, has_pending_auto_rejoin,
     last_session_menu_tag, load_last_session, persist_active_session, start_rejoin_previous_session_async,
@@ -12639,6 +12653,7 @@ fn reset_runtime_session_fields(rt: &mut CoopRuntime) {
     rt.rx_obj_reasm_total = 0;
     rt.rx_obj_reasm_mask = 0;
     rt.rx_obj_reasm_chunks.clear();
+    reset_heist_session();
 }
 
 /// Builds the local RFC1918 / LAN `WireAddr` for same-LAN hairpin direct UDP upgrades (`PunchSync`).
@@ -19641,6 +19656,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                         | StorySyncMsg::ScriptCamFallback { .. }
                         | StorySyncMsg::WorldEnvSync { .. }
                         | StorySyncMsg::SeatedMissionOccupants { .. }
+                        | StorySyncMsg::HeistState { .. }
                 );
                 if is_direct_host_relay && !is_host_only_story_msg {
                     let encoded = story_pkt.encode();
@@ -19652,6 +19668,30 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                 }
                 let sender_is_story_auth = !is_world_sync_authority()
                     && (rt.host_peer_id == 0 || story_pkt.peer_id == rt.host_peer_id);
+                if let Some(snap) = heist::snapshot_from_story_msg(&story_pkt.msg) {
+                    let sender_ok = rt.host_peer_id == 0 || story_pkt.peer_id == rt.host_peer_id;
+                    if sender_ok && !is_world_sync_authority() {
+                        let prev_phase = heist::current_heist_snapshot().phase;
+                        let gps = if snap.phase == HEIST_PHASE_ESCAPE {
+                            snap.dropoff_pos
+                        } else {
+                            snap.target_pos
+                        };
+                        heist::apply_remote_heist_snapshot(snap.clone());
+                        if snap.phase != prev_phase && snap.phase != heist::HEIST_PHASE_IDLE {
+                            actions.shared_waypoint = Some(("Heist Director".to_owned(), gps));
+                            actions.toasts.push((
+                                "Co-Op Heist".to_owned(),
+                                format!(
+                                    "{} — {}",
+                                    heist::heist_kind_name(snap.kind),
+                                    heist::heist_phase_objective(snap.kind, snap.phase)
+                                ),
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 // `v4.3.0`: Handle `StoryModeConfig` and `WorldEnvSync` BEFORE the `story_sync_enabled()`
                 // gate so joining Guests automatically adopt Story Co-Op mode + full env sync!
                 match &story_pkt.msg {
@@ -20122,7 +20162,9 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                             actions.seated_mission_occupants = Some(occupants);
                         }
                     }
-                    StorySyncMsg::StoryModeConfig { .. } | StorySyncMsg::WorldEnvSync { .. } => {}
+                    StorySyncMsg::StoryModeConfig { .. }
+                    | StorySyncMsg::WorldEnvSync { .. }
+                    | StorySyncMsg::HeistState { .. } => {}
                 }
             }
             MycpPacket::PartySync(party_pkt) => {
@@ -20872,6 +20914,20 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                         for &(tpid, taddr) in &late_join_party_targets {
                             let _ = send_raw_to_peer_locked(&rt, tpid, taddr, &sp_bytes);
                         }
+                    }
+                }
+                let heist_snap = heist::current_heist_snapshot();
+                if heist_snap.phase != heist::HEIST_PHASE_IDLE {
+                    rt.story_seq = rt.story_seq.wrapping_add(1);
+                    let heist_bytes = StorySyncPacket {
+                        peer_id: rt.local_peer_id,
+                        seq: rt.story_seq,
+                        flags: 0,
+                        msg: heist::snapshot_to_story_msg(&heist_snap),
+                    }
+                    .encode();
+                    for &(tpid, taddr) in &late_join_party_targets {
+                        let _ = send_raw_to_peer_locked(&rt, tpid, taddr, &heist_bytes);
                     }
                 }
             }

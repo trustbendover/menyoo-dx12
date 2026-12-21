@@ -6072,6 +6072,26 @@
     "Rejoin Previous Session": "Вернуться в прошлую сессию",
     "Rejoins the last Co-Op lobby saved before a crash or disconnect.": "Возвращает в последнее Co-Op лобби, сохранённое до сбоя или отключения.",
     "Cancel Rejoin": "Отменить повторный вход",
-    "Stops automatic reconnect attempts and stays offline.": "Останавливает автоповтор входа и остаётся вне сети."
+    "Stops automatic reconnect attempts and stays offline.": "Останавливает автоповтор входа и остаётся вне сети.",
+    "Co-Op Heists": "Кооперативные ограбления",
+    "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.": "Динамический режиссёр, конвой, хранилище, спорткар и поставка.",
+    "Dynamic Heist Director": "Режиссёр ограблений",
+    "Host auto-starts a heist on the chosen interval while the session is live.": "Хост автоматически запускает ограбление с выбранным интервалом.",
+    "Director Interval": "Интервал режиссёра",
+    "How often the Director offers the next heist: 5, 8, or 12 minutes.": "Как часто режиссёр предлагает следующее дело: 5, 8 или 12 минут.",
+    "Active Heist": "Активное ограбление",
+    "Live heist type, phase, and shared GPS objective.": "Тип, фаза и общая GPS-цель текущего ограбления.",
+    "Start Armored Convoy": "Начать засаду на конвой",
+    "Ambush the money truck, grab the loot, and reach the drop-off.": "Устройте засаду, заберите добычу и доберитесь до точки сдачи.",
+    "Start Vault / Stash Raid": "Начать налёт на тайник",
+    "Clear the stash, crack it together, then escape to the drop-off.": "Зачистите тайник, взломайте вместе и уходите к точке сдачи.",
+    "Start Exotic Car Heist": "Начать угон спорткара",
+    "Steal the guarded exotic and deliver it with as little damage as possible.": "Угоните охраняемый спорткар и сдайте его с минимумом урона.",
+    "Start Contraband Drop": "Начать захват поставки",
+    "Hold the drop zone, grab the crates, and escape to the drop-off.": "Удержите зону, заберите ящики и уходите к точке сдачи.",
+    "Start Random Heist": "Начать случайное ограбление",
+    "Director picks one of the four heist types at a safe distance.": "Режиссёр выбирает одно из четырёх дел на безопасной дистанции.",
+    "Abort / Clean Up Active Heist": "Прервать активное ограбление",
+    "Stops the active heist and removes its spawned vehicles and guards.": "Останавливает ограбление и удаляет созданные машины и охрану."
   }
 }

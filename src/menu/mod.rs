@@ -391,6 +391,7 @@ fn fav_source_tag(sub: SubmenuId) -> &'static str {
         | SubmenuId::CoopHudChat
         | SubmenuId::CoopAdvancedNet => "Co-Op",
         SubmenuId::CoopParty => "Party",
+        SubmenuId::CoopHeists => "Co-Op",
         _ => "Menu",
     }
 }
@@ -1079,6 +1080,7 @@ pub enum SubmenuId {
     CoopOnline,
     CoopPublicLobbies,
     CoopParty,
+    CoopHeists,
     VipNightlifeHub,
     WalkStyles,
     // v3.5.0 Wave 4: Classic Menyoo Clean Menu Organizational Hubs & Child Submenus
@@ -1201,6 +1203,7 @@ impl SubmenuId {
             Self::CoopOnline => Some("coop_online"),
             Self::CoopPublicLobbies => Some("coop_public_lobbies"),
             Self::CoopParty => Some("coop_party"),
+            Self::CoopHeists => Some("coop_heists"),
             Self::VipNightlifeHub => Some("vip_nightlife_hub"),
             Self::WalkStyles => Some("walk_styles"),
             Self::WorldOptions => Some("world_options"),
@@ -1326,6 +1329,7 @@ impl SubmenuId {
             "coop_online" => Some(Self::CoopOnline),
             "coop_public_lobbies" => Some(Self::CoopPublicLobbies),
             "coop_party" => Some(Self::CoopParty),
+            "coop_heists" => Some(Self::CoopHeists),
             "vip_nightlife_hub" => Some(Self::VipNightlifeHub),
             "walk_styles" => Some(Self::WalkStyles),
             "world_options" => Some(Self::WorldOptions),
@@ -2543,6 +2547,10 @@ pub enum Action {
     CoopStopStreetRace,
     CoopStartInfectedTag,
     CoopStopInfectedTag,
+    CoopToggleHeistDirector,
+    CoopCycleHeistInterval,
+    CoopStartHeist(u8),
+    CoopAbortHeist,
     CoopSyncSpoonerMap,
     CoopBoardFriendsCar(u32),
     // Wave 10 Community Part 2 (Schema v23 verified RE features)
@@ -8209,6 +8217,7 @@ impl MenyooState {
             SubmenuId::CoopHudChat,
             SubmenuId::CoopAdvancedNet,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::Settings,
             SubmenuId::SettingsInput,
             SubmenuId::SettingsAppearance,
@@ -8330,6 +8339,7 @@ impl MenyooState {
             SubmenuId::CoopAdvancedNet,
             #[cfg(feature = "coop")]
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::VipNightlifeHub,
         ];
         #[cfg(not(feature = "coop-standalone"))]
@@ -9998,6 +10008,7 @@ impl MenyooState {
                         | SubmenuId::CoopPublicLobbies
                         | SubmenuId::CoopPlayers
                         | SubmenuId::CoopParty
+                | SubmenuId::CoopHeists
                 );
                 if has_live_hud
                     || sub_shows_world
@@ -11346,6 +11357,7 @@ impl MenyooState {
             SubmenuId::CoopHudChat => "HUD & Chat".into(),
             SubmenuId::CoopAdvancedNet => "Advanced Network".into(),
             SubmenuId::CoopParty => "Party Modes".into(),
+            SubmenuId::CoopHeists => "Co-Op Heists".into(),
             SubmenuId::VipNightlifeHub => "Nightlife & Party".into(),
             SubmenuId::PluginCustom(id) => {
                 crate::plugins::submenu_title(id).unwrap_or_else(|| "Plugin Menu".into())
@@ -12149,6 +12161,7 @@ impl MenyooState {
                 | SubmenuId::CoopPublicLobbies
                 | SubmenuId::CoopPlayers
                 | SubmenuId::CoopParty
+                | SubmenuId::CoopHeists
                 | SubmenuId::CoopSessionSettings
                 | SubmenuId::CoopHudChat
                 | SubmenuId::CoopAdvancedNet
@@ -12231,6 +12244,10 @@ impl MenyooState {
             | Action::CoopStopStreetRace
             | Action::CoopStartInfectedTag
             | Action::CoopStopInfectedTag
+            | Action::CoopToggleHeistDirector
+            | Action::CoopCycleHeistInterval
+            | Action::CoopStartHeist(_)
+            | Action::CoopAbortHeist
             | Action::CoopSyncSpoonerMap
             | Action::CoopBoardFriendsCar(_)
             | Action::CoopToggleProximityTrafficSync
@@ -24418,6 +24435,10 @@ impl MenyooState {
             | Action::CoopStopStreetRace
             | Action::CoopStartInfectedTag
             | Action::CoopStopInfectedTag
+            | Action::CoopToggleHeistDirector
+            | Action::CoopCycleHeistInterval
+            | Action::CoopStartHeist(_)
+            | Action::CoopAbortHeist
             | Action::CoopSyncSpoonerMap
             | Action::CoopBoardFriendsCar(_)
             | Action::CoopAcceptTeleportInvite
@@ -27265,6 +27286,7 @@ mod tests {
             SubmenuId::CoopOnline,
             SubmenuId::CoopPublicLobbies,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::VipNightlifeHub,
             SubmenuId::WorldOptions,
             SubmenuId::WorldPopulation,
@@ -29479,6 +29501,7 @@ mod tests {
             SubmenuId::CoopPublicLobbies,
             SubmenuId::CoopPlayers,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::CoopSessionSettings,
             SubmenuId::CoopHudChat,
             SubmenuId::CoopAdvancedNet,
@@ -29578,7 +29601,7 @@ mod tests {
             (SubmenuId::VehicleOptions, 14),
             (SubmenuId::WeaponOptions, 14),
             (SubmenuId::WorldOptions, 12),
-            (SubmenuId::CoopOnline, 8),
+            (SubmenuId::CoopOnline, 9),
             (SubmenuId::CameraVisuals, 22),
             (SubmenuId::PluginsAndScripts, 5),
             (SubmenuId::Settings, 15),
@@ -30397,6 +30420,7 @@ mod tests {
             SubmenuId::CoopOnline,
             SubmenuId::CoopPublicLobbies,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
             SubmenuId::VipNightlifeHub,
             SubmenuId::WalkStyles,
             SubmenuId::WorldOptions,
@@ -30521,6 +30545,7 @@ mod tests {
                 | SubmenuId::CoopOnline
                 | SubmenuId::CoopPublicLobbies
                 | SubmenuId::CoopParty
+                | SubmenuId::CoopHeists
                 | SubmenuId::VipNightlifeHub
                 | SubmenuId::WalkStyles
                 | SubmenuId::WorldOptions
@@ -31415,6 +31440,7 @@ mod tests {
                 "Public & LAN Lobbies",
                 "Players & Teleport (0)",
                 "Session Options",
+                "Co-Op Heists",
             ],
             "v4.3.0 Online root must expose 1-click Host Story Co-Op (2P/4P) & Host Free Roam cleanly!"
         );
@@ -31571,6 +31597,7 @@ mod tests {
             SubmenuId::CoopHudChat,
             SubmenuId::CoopAdvancedNet,
             SubmenuId::CoopParty,
+            SubmenuId::CoopHeists,
         ];
         for sub in coop_subs {
             s.current_sub = sub;
@@ -32050,8 +32077,8 @@ mod tests {
             .filter(|it| !it.is_break && it.label != "Connection Error")
             .count();
         assert!(
-            hub_rows <= 8,
-            "CoopOnline must stay <= 8 rows (Host Story, Party Size, Host Free Roam, Join Code, Join Password, Lobbies, Players, Options), got {hub_rows}"
+            hub_rows <= 9,
+            "CoopOnline must stay <= 9 rows (Host Story, Party Size, Host Free Roam, Join Code, Join Password, Lobbies, Players, Options, Heists), got {hub_rows}"
         );
         assert!(
             coop_hub.iter().any(|it| it.label == "Join by Password"),

@@ -403,6 +403,10 @@ pub const STORY_SCRIPT_CAM_FALLBACK: u8 = 15;
 pub const STORY_WORLD_ENV_SYNC: u8 = 16;
 /// `v4.3.0` Host -> Guest seated mission NPC occupant mapping (ped <-> vehicle seat).
 pub const STORY_SEATED_OCCUPANTS: u8 = 17;
+/// Host-authoritative Co-Op Heist state snapshot (`STORY_HEIST_STATE = 18`).
+pub const STORY_HEIST_STATE: u8 = 18;
+/// Maximum participant peer ids carried in one heist snapshot.
+pub const HEIST_MAX_PARTICIPANTS: usize = 8;
 
 // `v4.3.0` Reserved Story Mission WorldSync & replication caps (every packet strictly `<= 1160 B`).
 pub const STORY_MISSION_MIN_PED_CAP: usize = 40;
@@ -2844,6 +2848,23 @@ pub enum StorySyncMsg {
         seq: u32,
         occupants: Vec<WorldSyncSeatedOccupant>,
     },
+    /// Host -> Guest Co-Op Heist state machine snapshot.
+    HeistState {
+        heist_id: u32,
+        kind: u8,
+        phase: u8,
+        progress_pct: u8,
+        flags: u8,
+        veh_health_pct: u8,
+        participant_count: u8,
+        timer_ms: u32,
+        loot_value: u32,
+        cut_value: u32,
+        clear_time_ms: u32,
+        target_pos: [f32; 3],
+        dropoff_pos: [f32; 3],
+        participants: [u32; HEIST_MAX_PARTICIPANTS],
+    },
 }
 
 /// Story Mode Co-Op packet (`PKT_STORY_SYNC` = 7).
@@ -3155,6 +3176,45 @@ impl StorySyncPacket {
                     0.0
                 };
                 w.write_f32(rain);
+            }
+            StorySyncMsg::HeistState {
+                heist_id,
+                kind,
+                phase,
+                progress_pct,
+                flags,
+                veh_health_pct,
+                participant_count,
+                timer_ms,
+                loot_value,
+                cut_value,
+                clear_time_ms,
+                target_pos,
+                dropoff_pos,
+                participants,
+            } => {
+                w.patch_u8(6, STORY_HEIST_STATE);
+                w.write_u32(*heist_id);
+                w.write_u8(*kind);
+                w.write_u8(*phase);
+                w.write_u8(*progress_pct);
+                w.write_u8(*flags);
+                w.write_u8(*veh_health_pct);
+                let count = (*participant_count).min(HEIST_MAX_PARTICIPANTS as u8);
+                w.write_u8(count);
+                w.write_u32(*timer_ms);
+                w.write_u32(*loot_value);
+                w.write_u32(*cut_value);
+                w.write_u32(*clear_time_ms);
+                w.write_f32(target_pos[0]);
+                w.write_f32(target_pos[1]);
+                w.write_f32(target_pos[2]);
+                w.write_f32(dropoff_pos[0]);
+                w.write_f32(dropoff_pos[1]);
+                w.write_f32(dropoff_pos[2]);
+                for pid in participants.iter().take(usize::from(count)) {
+                    w.write_u32(*pid);
+                }
             }
             StorySyncMsg::SeatedMissionOccupants { seq, occupants } => {
                 w.patch_u8(6, STORY_SEATED_OCCUPANTS);
@@ -3536,6 +3596,44 @@ impl StorySyncPacket {
                     snow_active,
                     clock_paused,
                     rain_level,
+                }
+            }
+            STORY_HEIST_STATE => {
+                let heist_id = r.read_u32()?;
+                let kind = r.read_u8()?;
+                let phase = r.read_u8()?;
+                let progress_pct = r.read_u8()?.min(100);
+                let flags = r.read_u8()?;
+                let veh_health_pct = r.read_u8()?.min(100);
+                let participant_count = r.read_u8()?.min(HEIST_MAX_PARTICIPANTS as u8);
+                let timer_ms = r.read_u32()?;
+                let loot_value = r.read_u32()?;
+                let cut_value = r.read_u32()?;
+                let clear_time_ms = r.read_u32()?;
+                let target_pos = r.read_f32x3()?;
+                let dropoff_pos = r.read_f32x3()?;
+                if !is_valid_pos3(target_pos) || !is_valid_pos3(dropoff_pos) {
+                    return None;
+                }
+                let mut participants = [0u32; HEIST_MAX_PARTICIPANTS];
+                for slot in participants.iter_mut().take(usize::from(participant_count)) {
+                    *slot = r.read_u32()?;
+                }
+                StorySyncMsg::HeistState {
+                    heist_id,
+                    kind,
+                    phase,
+                    progress_pct,
+                    flags,
+                    veh_health_pct,
+                    participant_count,
+                    timer_ms,
+                    loot_value,
+                    cut_value,
+                    clear_time_ms,
+                    target_pos,
+                    dropoff_pos,
+                    participants,
                 }
             }
             STORY_SEATED_OCCUPANTS => {
@@ -4475,5 +4573,36 @@ mod tests {
         let fire_s = score_world_sync_ped_priority(25.0, WS_PED_FLAG_MISSION | WS_PED_FLAG_FIRING, 0, 100);
         assert_eq!(ally_s - base_s, 4_000);
         assert_eq!(fire_s - base_s, 1_500);
+    }
+
+    #[test]
+    fn heist_state_story_sync_roundtrip() {
+        let mut participants = [0u32; HEIST_MAX_PARTICIPANTS];
+        participants[0] = 11;
+        participants[1] = 22;
+        let pkt = StorySyncPacket {
+            peer_id: 9,
+            seq: 4,
+            flags: 0,
+            msg: StorySyncMsg::HeistState {
+                heist_id: 77,
+                kind: 2,
+                phase: 4,
+                progress_pct: 100,
+                flags: 1,
+                veh_health_pct: 86,
+                participant_count: 2,
+                timer_ms: 45_000,
+                loot_value: 120_000,
+                cut_value: 60_000,
+                clear_time_ms: 180_000,
+                target_pos: [120.0, -340.0, 28.0],
+                dropoff_pos: [800.0, 200.0, 32.0],
+                participants,
+            },
+        };
+        let raw = pkt.encode();
+        assert!(raw.len() <= MAX_UDP_PAYLOAD);
+        assert_eq!(StorySyncPacket::decode(&raw), Some(pkt));
     }
 }

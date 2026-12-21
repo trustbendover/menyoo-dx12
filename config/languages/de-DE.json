@@ -6072,6 +6072,26 @@
     "Rejoin Previous Session": "Vorherige Sitzung erneut beitreten",
     "Rejoins the last Co-Op lobby saved before a crash or disconnect.": "Tritt der letzten Co-Op-Lobby bei, die vor Absturz oder Trennung gespeichert wurde.",
     "Cancel Rejoin": "Erneuten Beitritt abbrechen",
-    "Stops automatic reconnect attempts and stays offline.": "Stoppt automatische Wiederverbindungsversuche und bleibt offline."
+    "Stops automatic reconnect attempts and stays offline.": "Stoppt automatische Wiederverbindungsversuche und bleibt offline.",
+    "Co-Op Heists": "Koop-Raubzüge",
+    "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.": "Dynamischer Raubzug-Direktor, Konvoi, Tresor, Sportwagen und Versorgung.",
+    "Dynamic Heist Director": "Dynamischer Raubzug-Direktor",
+    "Host auto-starts a heist on the chosen interval while the session is live.": "Der Host startet im gewählten Intervall automatisch einen Raubzug.",
+    "Director Interval": "Direktor-Intervall",
+    "How often the Director offers the next heist: 5, 8, or 12 minutes.": "Wie oft der Direktor den nächsten Raubzug anbietet: 5, 8 oder 12 Minuten.",
+    "Active Heist": "Aktiver Raubzug",
+    "Live heist type, phase, and shared GPS objective.": "Aktueller Raubzugtyp, Phase und gemeinsames GPS-Ziel.",
+    "Start Armored Convoy": "Gepanzerten Konvoi starten",
+    "Ambush the money truck, grab the loot, and reach the drop-off.": "Geldtransporter überfallen, Beute sichern und zum Abgabepunkt fahren.",
+    "Start Vault / Stash Raid": "Tresor- / Lagerrazzia starten",
+    "Clear the stash, crack it together, then escape to the drop-off.": "Lager räumen, gemeinsam knacken und zum Abgabepunkt fliehen.",
+    "Start Exotic Car Heist": "Sportwagen-Raub starten",
+    "Steal the guarded exotic and deliver it with as little damage as possible.": "Bewachten Sportwagen stehlen und möglichst unbeschädigt abliefern.",
+    "Start Contraband Drop": "Schmuggelabwurf starten",
+    "Hold the drop zone, grab the crates, and escape to the drop-off.": "Abwurfzone halten, Kisten nehmen und zum Abgabepunkt fliehen.",
+    "Start Random Heist": "Zufälligen Raubzug starten",
+    "Director picks one of the four heist types at a safe distance.": "Der Direktor wählt einen der vier Raubzüge in sicherer Distanz.",
+    "Abort / Clean Up Active Heist": "Aktiven Raubzug abbrechen",
+    "Stops the active heist and removes its spawned vehicles and guards.": "Beendet den Raubzug und entfernt gespawnte Fahrzeuge und Wachen."
   }
 }

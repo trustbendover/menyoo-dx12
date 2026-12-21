@@ -6073,6 +6073,26 @@
     "Rejoin Previous Session": "Rejoin Previous Session",
     "Rejoins the last Co-Op lobby saved before a crash or disconnect.": "Rejoins the last Co-Op lobby saved before a crash or disconnect.",
     "Cancel Rejoin": "Cancel Rejoin",
-    "Stops automatic reconnect attempts and stays offline.": "Stops automatic reconnect attempts and stays offline."
+    "Stops automatic reconnect attempts and stays offline.": "Stops automatic reconnect attempts and stays offline.",
+    "Co-Op Heists": "Co-Op Heists",
+    "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.": "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.",
+    "Dynamic Heist Director": "Dynamic Heist Director",
+    "Host auto-starts a heist on the chosen interval while the session is live.": "Host auto-starts a heist on the chosen interval while the session is live.",
+    "Director Interval": "Director Interval",
+    "How often the Director offers the next heist: 5, 8, or 12 minutes.": "How often the Director offers the next heist: 5, 8, or 12 minutes.",
+    "Active Heist": "Active Heist",
+    "Live heist type, phase, and shared GPS objective.": "Live heist type, phase, and shared GPS objective.",
+    "Start Armored Convoy": "Start Armored Convoy",
+    "Ambush the money truck, grab the loot, and reach the drop-off.": "Ambush the money truck, grab the loot, and reach the drop-off.",
+    "Start Vault / Stash Raid": "Start Vault / Stash Raid",
+    "Clear the stash, crack it together, then escape to the drop-off.": "Clear the stash, crack it together, then escape to the drop-off.",
+    "Start Exotic Car Heist": "Start Exotic Car Heist",
+    "Steal the guarded exotic and deliver it with as little damage as possible.": "Steal the guarded exotic and deliver it with as little damage as possible.",
+    "Start Contraband Drop": "Start Contraband Drop",
+    "Hold the drop zone, grab the crates, and escape to the drop-off.": "Hold the drop zone, grab the crates, and escape to the drop-off.",
+    "Start Random Heist": "Start Random Heist",
+    "Director picks one of the four heist types at a safe distance.": "Director picks one of the four heist types at a safe distance.",
+    "Abort / Clean Up Active Heist": "Abort / Clean Up Active Heist",
+    "Stops the active heist and removes its spawned vehicles and guards.": "Stops the active heist and removes its spawned vehicles and guards."
   }
 }

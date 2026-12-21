@@ -1729,6 +1729,26 @@ pub struct StoryCoopSnapshot {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct HeistHudSnapshot {
+    pub active: bool,
+    pub title: String,
+    pub objective: String,
+    pub phase: u8,
+    pub progress_pct: u8,
+    pub distance_m: f32,
+    pub loot_value: u32,
+    pub cracking: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HeistSnapshot {
+    pub heist_id: u32,
+    pub kind: u8,
+    pub phase: u8,
+    pub target_pos: [f32; 3],
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct CoopPartyHudSnapshot {
     pub room_code: String,
     pub race_phase: u8,
@@ -1944,6 +1964,16 @@ pub fn should_draw_nametags() -> bool { false }
 pub fn should_draw_compass() -> bool { false }
 #[inline(always)]
 pub fn should_draw_party_hud() -> bool { false }
+#[inline(always)]
+pub fn heist_hud_snapshot(_local_pos: [f32; 3]) -> HeistHudSnapshot { HeistHudSnapshot::default() }
+#[inline(always)]
+pub fn tick_coop_heist(_local: &LocalCoopFrame, _actions: &mut CoopTickActions) {}
+#[inline(always)]
+pub fn take_heist_cleanup_request() -> bool { false }
+#[inline(always)]
+pub fn take_heist_spawn_request() -> Option<HeistSnapshot> { None }
+#[inline(always)]
+pub fn take_heist_payout() -> Option<(u32, u32)> { None }
 #[inline(always)]
 pub fn has_active_chat() -> bool { false }
 #[inline(always)]

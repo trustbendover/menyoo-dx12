@@ -6072,6 +6072,26 @@
     "Rejoin Previous Session": "Reunirse a la sesión anterior",
     "Rejoins the last Co-Op lobby saved before a crash or disconnect.": "Vuelve al último lobby Co-Op guardado antes de un cierre o desconexión.",
     "Cancel Rejoin": "Cancelar reingreso",
-    "Stops automatic reconnect attempts and stays offline.": "Detiene los reintentos automáticos y permanece desconectado."
+    "Stops automatic reconnect attempts and stays offline.": "Detiene los reintentos automáticos y permanece desconectado.",
+    "Co-Op Heists": "Atracos cooperativos",
+    "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.": "Director dinámico, convoy, cámara, coche exótico y suministros.",
+    "Dynamic Heist Director": "Director de atracos",
+    "Host auto-starts a heist on the chosen interval while the session is live.": "El anfitrión inicia un atraco automático en el intervalo elegido.",
+    "Director Interval": "Intervalo del director",
+    "How often the Director offers the next heist: 5, 8, or 12 minutes.": "Cada cuánto ofrece el director el siguiente atraco: 5, 8 o 12 minutos.",
+    "Active Heist": "Atraco activo",
+    "Live heist type, phase, and shared GPS objective.": "Tipo, fase y objetivo GPS compartido del atraco.",
+    "Start Armored Convoy": "Iniciar convoy blindado",
+    "Ambush the money truck, grab the loot, and reach the drop-off.": "Emboscad el furgón, coged el botín y llegad a la entrega.",
+    "Start Vault / Stash Raid": "Iniciar asalto a la cámara",
+    "Clear the stash, crack it together, then escape to the drop-off.": "Limpiad el alijo, abridlo juntos y escapad a la entrega.",
+    "Start Exotic Car Heist": "Iniciar atraco de coche exótico",
+    "Steal the guarded exotic and deliver it with as little damage as possible.": "Robad el exótico vigilado y entregadlo con el menor daño posible.",
+    "Start Contraband Drop": "Iniciar entrega de contrabando",
+    "Hold the drop zone, grab the crates, and escape to the drop-off.": "Mantened la zona, coged las cajas y escapad a la entrega.",
+    "Start Random Heist": "Iniciar atraco aleatorio",
+    "Director picks one of the four heist types at a safe distance.": "El director elige uno de los cuatro atracos a distancia segura.",
+    "Abort / Clean Up Active Heist": "Abortar atraco activo",
+    "Stops the active heist and removes its spawned vehicles and guards.": "Detiene el atraco y elimina vehículos y guardias generados."
   }
 }

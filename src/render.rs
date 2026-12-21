@@ -3870,6 +3870,7 @@ fn detect_menu_icon(item: &MenuItem, current_sub: SubmenuId) -> Option<MenuIcon>
             | SubmenuId::CoopOnline
             | SubmenuId::CoopPublicLobbies
             | SubmenuId::CoopParty
+            | SubmenuId::CoopHeists
             | SubmenuId::CoopPlayers
             | SubmenuId::CoopSessionSettings
             | SubmenuId::CoopHudChat
@@ -4793,6 +4794,15 @@ impl MenyooRenderer {
             if super::coop::should_draw_party_hud() {
                 coop_pills_bottom_y = self.draw_coop_party_hud_snapshot(&hud.party_hud, &state.cfg);
                 self.canvas.commit_dirty_region();
+            }
+            #[cfg(feature = "coop")]
+            {
+                let local = state.world.player_xyz.unwrap_or([0.0; 3]);
+                let heist = super::coop::heist_hud_snapshot(local);
+                if heist.active {
+                    self.draw_coop_heist_hud(&heist, &state.cfg);
+                    self.canvas.commit_dirty_region();
+                }
             }
         }
 
@@ -8909,6 +8919,53 @@ impl MenyooRenderer {
             cur_y += line_h + gap;
         }
         Some(top_y)
+    }
+
+    /// Compact GTA Online-style Co-Op Heist objective pill.
+    #[cfg(feature = "coop")]
+    fn draw_coop_heist_hud(&mut self, snap: &super::coop::HeistHudSnapshot, cfg: &super::config::MenyooConfig) {
+        let accent = Rgba::new(cfg.accent.r, cfg.accent.g, cfg.accent.b, 235);
+        let line = if snap.cracking {
+            format!(
+                "{}  ·  {}  ·  {}%  ·  {:.0}m  ·  ${}",
+                snap.title, snap.objective, snap.progress_pct, snap.distance_m, snap.loot_value
+            )
+        } else {
+            format!(
+                "{}  ·  {}  ·  {:.0}m  ·  ${}",
+                snap.title, snap.objective, snap.distance_m, snap.loot_value
+            )
+        };
+        let (tw, th) = self.text.measure_volatile(&line, MenuFont::Arial, 15, true);
+        let bw = (tw + 36).clamp(280, 760);
+        let bh = if snap.cracking { 52 } else { 36 };
+        let bx = ((self.canvas.logical_w() as i32 - bw) / 2).max(8);
+        let by = 96i32;
+        self.canvas
+            .fill_rounded_rect(bx, by, bw, bh, 10.0, Rgba::new(10, 14, 24, 220));
+        self.canvas
+            .stroke_rounded_rect(bx, by, bw, bh, 10.0, 10.0, 10.0, 10.0, 1.5, accent);
+        let shown = fit_text_ellipsis(&mut self.text, &line, MenuFont::Arial, 15, true, bw - 24);
+        self.text.draw_volatile(
+            &mut self.canvas,
+            &shown,
+            bx + 12,
+            by + 8,
+            MenuFont::Arial,
+            15,
+            true,
+            Rgba::new(248, 252, 255, 255),
+            Some((Rgba::new(0, 0, 0, 185), 1)),
+        );
+        if snap.cracking {
+            let bar_w = bw - 24;
+            let fill = (bar_w * i32::from(snap.progress_pct.min(100))) / 100;
+            self.canvas
+                .fill_rect(bx + 12, by + 34, bar_w, 8, Rgba::new(30, 36, 48, 230));
+            self.canvas
+                .fill_rect(bx + 12, by + 34, fill.max(0), 8, accent);
+        }
+        let _ = th;
     }
 
     /// Draws the Multiplayer Party Modes & Story Co-Op live HUD (Race countdown/standings,

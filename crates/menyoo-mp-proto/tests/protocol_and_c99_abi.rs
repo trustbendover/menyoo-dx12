@@ -2681,3 +2681,55 @@ fn v420_master_list_and_server_rpc_events_wire_roundtrip() {
     }
     assert_eq!(reconstructed, entries);
 }
+
+#[test]
+fn heist_state_protocol_roundtrip_and_rejects_bad_coords() {
+    let mut participants = [0u32; menyoo_mp_proto::HEIST_MAX_PARTICIPANTS];
+    participants[0] = 0xAABB_CCDD;
+    let pkt = menyoo_mp_proto::StorySyncPacket {
+        peer_id: 3,
+        seq: 8,
+        flags: 0,
+        msg: menyoo_mp_proto::StorySyncMsg::HeistState {
+            heist_id: 5,
+            kind: 0,
+            phase: 1,
+            progress_pct: 0,
+            flags: 1,
+            veh_health_pct: 100,
+            participant_count: 1,
+            timer_ms: 12_000,
+            loot_value: 80_000,
+            cut_value: 80_000,
+            clear_time_ms: 0,
+            target_pos: [50.0, 60.0, 20.0],
+            dropoff_pos: [400.0, -20.0, 22.0],
+            participants,
+        },
+    };
+    let raw = pkt.encode();
+    assert_eq!(menyoo_mp_proto::StorySyncPacket::decode(&raw), Some(pkt));
+
+    let bad = menyoo_mp_proto::StorySyncPacket {
+        peer_id: 3,
+        seq: 9,
+        flags: 0,
+        msg: menyoo_mp_proto::StorySyncMsg::HeistState {
+            heist_id: 5,
+            kind: 0,
+            phase: 1,
+            progress_pct: 0,
+            flags: 1,
+            veh_health_pct: 100,
+            participant_count: 0,
+            timer_ms: 0,
+            loot_value: 0,
+            cut_value: 0,
+            clear_time_ms: 0,
+            target_pos: [f32::NAN, 0.0, 0.0],
+            dropoff_pos: [1.0, 2.0, 3.0],
+            participants: [0; menyoo_mp_proto::HEIST_MAX_PARTICIPANTS],
+        },
+    };
+    assert!(menyoo_mp_proto::StorySyncPacket::decode(&bad.encode()).is_none());
+}
