@@ -98,6 +98,8 @@ pub struct HeistHudSnapshot {
     pub distance_m: f32,
     pub loot_value: u32,
     pub cracking: bool,
+    pub compass: String,
+    pub goal_pos: [f32; 3],
 }
 
 impl Default for HeistHudSnapshot {
@@ -111,6 +113,8 @@ impl Default for HeistHudSnapshot {
             distance_m: 0.0,
             loot_value: 0,
             cracking: false,
+            compass: String::new(),
+            goal_pos: [0.0; 3],
         }
     }
 }
@@ -518,17 +522,57 @@ pub fn current_heist_snapshot() -> HeistSnapshot {
     lock_heist().snap.clone()
 }
 
-pub fn heist_hud_snapshot(local_pos: [f32; 3]) -> HeistHudSnapshot {
+/// Live GPS / blip target for the current heist phase. Escape points at the drop-off.
+pub fn heist_goal_for_phase(phase: u8, target_pos: [f32; 3], dropoff_pos: [f32; 3]) -> Option<[f32; 3]> {
+    if !(HEIST_PHASE_ANNOUNCED..=HEIST_PHASE_ESCAPE).contains(&phase) {
+        return None;
+    }
+    let goal = if phase == HEIST_PHASE_ESCAPE {
+        dropoff_pos
+    } else {
+        target_pos
+    };
+    heist_coord_is_safe(goal).then_some(goal)
+}
+
+pub fn heist_nav_goal() -> Option<[f32; 3]> {
+    let snap = current_heist_snapshot();
+    heist_goal_for_phase(snap.phase, snap.target_pos, snap.dropoff_pos)
+}
+
+pub fn heist_teleport_pos() -> Option<[f32; 3]> {
+    heist_nav_goal().map(|p| [p[0] + 4.0, p[1] + 3.0, p[2] + 1.0])
+}
+
+/// Relative compass label from player heading (`atan2(dx, dy)`, 0 = +Y) to a world goal.
+pub fn compass_label(from: [f32; 3], heading_deg: f32, to: [f32; 3]) -> String {
+    let dx = to[0] - from[0];
+    let dy = to[1] - from[1];
+    if dx.hypot(dy) < 1.0 {
+        return "HERE".to_owned();
+    }
+    let bearing = dx.atan2(dy).to_degrees().rem_euclid(360.0);
+    let rel = (bearing - heading_deg).rem_euclid(360.0);
+    let arrow = match rel {
+        a if !(22.5..337.5).contains(&a) => "▲",
+        a if a < 67.5 => "▲▶",
+        a if a < 112.5 => "▶",
+        a if a < 157.5 => "▼▶",
+        a if a < 202.5 => "▼",
+        a if a < 247.5 => "▼◀",
+        a if a < 292.5 => "◀",
+        _ => "▲◀",
+    };
+    format!("{arrow} {rel:.0}°")
+}
+
+pub fn heist_hud_snapshot(local_pos: [f32; 3], heading_deg: f32) -> HeistHudSnapshot {
     let rt = lock_heist();
     let snap = &rt.snap;
     if snap.phase == HEIST_PHASE_IDLE {
         return HeistHudSnapshot::default();
     }
-    let goal = if snap.phase == HEIST_PHASE_ESCAPE {
-        snap.dropoff_pos
-    } else {
-        snap.target_pos
-    };
+    let goal = heist_goal_for_phase(snap.phase, snap.target_pos, snap.dropoff_pos).unwrap_or(snap.target_pos);
     let distance_m = if heist_coord_is_safe(local_pos) && heist_coord_is_safe(goal) {
         dist2(local_pos, goal)
     } else {
@@ -547,6 +591,8 @@ pub fn heist_hud_snapshot(local_pos: [f32; 3]) -> HeistHudSnapshot {
             snap.loot_value
         },
         cracking: snap.phase == HEIST_PHASE_CRACKING,
+        compass: compass_label(local_pos, heading_deg, goal),
+        goal_pos: goal,
     }
 }
 
@@ -587,6 +633,9 @@ pub fn take_heist_payout() -> Option<(u32, u32)> {
 
 fn begin_heist_locked(rt: &mut HeistRuntime, kind: u8, players: &[[f32; 3]], participants: Vec<u32>, now: u64) -> bool {
     if (HEIST_PHASE_ANNOUNCED..=HEIST_PHASE_ESCAPE).contains(&rt.snap.phase) {
+        return false;
+    }
+    if super::event_is_active() {
         return false;
     }
     rt.seed = rt.seed.wrapping_add(0x9E37_79B9).wrapping_add(now as u32);
@@ -707,6 +756,7 @@ pub fn tick_host_heist(local: &LocalCoopFrame, actions: &mut CoopTickActions) {
             && hz.next_director_ms != 0
             && now >= hz.next_director_ms
             && !(HEIST_PHASE_ANNOUNCED..=HEIST_PHASE_ESCAPE).contains(&hz.snap.phase)
+            && !super::event_is_active()
         {
             if begin_heist_locked(&mut hz, HEIST_KIND_RANDOM, &players, participants.clone(), now) {
                 announce = Some(hz.snap.clone());
@@ -938,5 +988,23 @@ mod tests {
         let mut crack = 0;
         assert!(advance_heist_phase(&mut snap, 10, &mut crack, 20, false, false, false, 100));
         assert_eq!(snap.phase, HEIST_PHASE_FAILED);
+    }
+
+    #[test]
+    fn heist_gps_target_follows_phase_and_clears_when_idle() {
+        let site = [300.0, 400.0, 25.0];
+        let drop = [900.0, -100.0, 30.0];
+        assert_eq!(heist_goal_for_phase(HEIST_PHASE_ANNOUNCED, site, drop), Some(site));
+        assert_eq!(heist_goal_for_phase(HEIST_PHASE_ACTIVE, site, drop), Some(site));
+        assert_eq!(heist_goal_for_phase(HEIST_PHASE_CRACKING, site, drop), Some(site));
+        assert_eq!(heist_goal_for_phase(HEIST_PHASE_ESCAPE, site, drop), Some(drop));
+        assert_eq!(heist_goal_for_phase(HEIST_PHASE_COMPLETED, site, drop), None);
+        assert_eq!(heist_goal_for_phase(HEIST_PHASE_ABORTED, site, drop), None);
+        assert_eq!(heist_goal_for_phase(HEIST_PHASE_IDLE, site, drop), None);
+        // Persistence contract: the live goal stays stable across repeated polls until the phase changes.
+        assert_eq!(heist_goal_for_phase(HEIST_PHASE_ACTIVE, site, drop), heist_goal_for_phase(HEIST_PHASE_CRACKING, site, drop));
+        assert_ne!(heist_goal_for_phase(HEIST_PHASE_ACTIVE, site, drop), heist_goal_for_phase(HEIST_PHASE_ESCAPE, site, drop));
+        assert_eq!(compass_label([0.0, 0.0, 10.0], 0.0, [0.0, 80.0, 10.0]), "▲ 0°");
+        assert!(compass_label([0.0, 0.0, 10.0], 0.0, [80.0, 0.0, 10.0]).contains('▶'));
     }
 }

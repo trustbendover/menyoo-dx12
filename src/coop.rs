@@ -27,12 +27,28 @@ use std::time::{Duration, Instant};
 mod rejoin;
 #[path = "coop_heist.rs"]
 mod heist;
+#[path = "coop_events.rs"]
+mod events;
+pub use events::{
+    abort_event, auto_event_interval_min, auto_events_enabled, current_event_snapshot,
+    cycle_auto_event_interval, event_hud_snapshot, event_is_active, event_kind_name, event_nav_goal,
+    event_wanted_live, next_local_checkpoint, reset_event_session, set_auto_events_enabled, start_event,
+    take_event_cleanup_request, take_event_payout, take_event_spawn_request, EventHudSnapshot,
+    EventSnapshot,
+    EVENT_KIND_CIRCUIT, EVENT_KIND_HOTZONE, EVENT_KIND_SPEED, EVENT_KIND_SPRINT, EVENT_KIND_WANTED,
+    EVENT_PHASE_LIVE,
+};
+
+pub fn tick_coop_event(local: &LocalCoopFrame, actions: &mut CoopTickActions) {
+    events::tick_host_event(local, actions);
+}
 pub use heist::{
     abort_heist, current_heist_snapshot, cycle_director_interval, director_enabled,
-    director_interval_min, heist_hud_snapshot, heist_is_active, heist_kind_name, reset_heist_session,
-    set_director_enabled, start_heist, take_heist_cleanup_request, take_heist_payout,
-    take_heist_spawn_request, HeistHudSnapshot, HEIST_KIND_CAR, HEIST_KIND_CONVOY, HEIST_KIND_DROP,
-    HEIST_KIND_RANDOM, HEIST_KIND_VAULT, HEIST_PHASE_ESCAPE,
+    director_interval_min, heist_hud_snapshot, heist_is_active, heist_kind_name, heist_nav_goal,
+    heist_teleport_pos,
+    reset_heist_session, set_director_enabled, start_heist, take_heist_cleanup_request,
+    take_heist_payout, take_heist_spawn_request, HeistHudSnapshot, HEIST_KIND_CAR, HEIST_KIND_CONVOY,
+    HEIST_KIND_DROP, HEIST_KIND_RANDOM, HEIST_KIND_VAULT, HEIST_PHASE_ESCAPE,
 };
 
 /// Host heist director + phase pump. Call after `tick_network_and_peers` releases the runtime lock.
@@ -12654,6 +12670,7 @@ fn reset_runtime_session_fields(rt: &mut CoopRuntime) {
     rt.rx_obj_reasm_mask = 0;
     rt.rx_obj_reasm_chunks.clear();
     reset_heist_session();
+    reset_event_session();
 }
 
 /// Builds the local RFC1918 / LAN `WireAddr` for same-LAN hairpin direct UDP upgrades (`PunchSync`).
@@ -16598,6 +16615,21 @@ pub fn avoid_session_bar_overlap(
     screen_y.max(min_y)
 }
 
+/// Projects a world point with the cached gameplay camera. Used for race checkpoint markers.
+pub fn project_cached_world(pos: [f32; 3], screen_w: f32, screen_h: f32) -> Option<[f32; 2]> {
+    let cam = COOP_CAM_CACHE.try_lock().ok().filter(|c| c.valid).map(|c| *c)?;
+    world_to_screen(
+        pos,
+        cam.pos,
+        cam.right,
+        cam.fwd,
+        cam.up,
+        cam.vfov_deg,
+        screen_w,
+        screen_h,
+    )
+}
+
 /// Projects all active remote peers into 2D screen coordinates with `[PC]`/`[PS5]` & `[IT]` badges,
 /// anchored to actual rendered `v_ptr`/`p_ptr` world coordinates whenever live!
 pub fn project_peer_nametags(screen_w: f32, screen_h: f32) -> Vec<CoopNametag> {
@@ -19657,6 +19689,7 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                         | StorySyncMsg::WorldEnvSync { .. }
                         | StorySyncMsg::SeatedMissionOccupants { .. }
                         | StorySyncMsg::HeistState { .. }
+                        | StorySyncMsg::FreemodeEvent { .. }
                 );
                 if is_direct_host_relay && !is_host_only_story_msg {
                     let encoded = story_pkt.encode();
@@ -19688,6 +19721,44 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                                     heist::heist_phase_objective(snap.kind, snap.phase)
                                 ),
                             ));
+                        }
+                    }
+                    continue;
+                }
+                if let Some(snap) = events::snapshot_from_story_msg(&story_pkt.msg) {
+                    let sender_ok = rt.host_peer_id == 0 || story_pkt.peer_id == rt.host_peer_id;
+                    if sender_ok && !is_world_sync_authority() {
+                        let prev = events::current_event_snapshot().phase;
+                        events::apply_remote_event_snapshot(snap.clone());
+                        if snap.phase != prev && snap.phase != events::EVENT_PHASE_IDLE {
+                            if let Some(gps) = events::next_local_checkpoint() {
+                                actions.shared_waypoint = Some(("Races & Challenges".to_owned(), gps));
+                            }
+                            actions.toasts.push((
+                                "Races & Challenges".to_owned(),
+                                format!(
+                                    "{} — {}",
+                                    events::event_kind_name(snap.kind),
+                                    if snap.phase == events::EVENT_PHASE_COUNTDOWN {
+                                        "3-2-1-GO"
+                                    } else if snap.phase == events::EVENT_PHASE_LIVE {
+                                        "GO"
+                                    } else {
+                                        "Finished"
+                                    }
+                                ),
+                            ));
+                            if snap.kind == events::EVENT_KIND_WANTED && snap.phase == events::EVENT_PHASE_LIVE {
+                                actions.sync_wanted_level = Some(5);
+                            }
+                            if snap.kind == events::EVENT_KIND_WANTED
+                                && matches!(
+                                    snap.phase,
+                                    events::EVENT_PHASE_FINISHED | events::EVENT_PHASE_ABORTED
+                                )
+                            {
+                                actions.sync_wanted_level = Some(0);
+                            }
                         }
                     }
                     continue;
@@ -20164,7 +20235,8 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                     }
                     StorySyncMsg::StoryModeConfig { .. }
                     | StorySyncMsg::WorldEnvSync { .. }
-                    | StorySyncMsg::HeistState { .. } => {}
+                    | StorySyncMsg::HeistState { .. }
+                    | StorySyncMsg::FreemodeEvent { .. } => {}
                 }
             }
             MycpPacket::PartySync(party_pkt) => {
@@ -20928,6 +21000,20 @@ pub fn tick_network_and_peers(local: &LocalCoopFrame) -> CoopTickActions {
                     .encode();
                     for &(tpid, taddr) in &late_join_party_targets {
                         let _ = send_raw_to_peer_locked(&rt, tpid, taddr, &heist_bytes);
+                    }
+                }
+                let event_snap = events::current_event_snapshot();
+                if event_snap.phase != events::EVENT_PHASE_IDLE {
+                    rt.story_seq = rt.story_seq.wrapping_add(1);
+                    let event_bytes = StorySyncPacket {
+                        peer_id: rt.local_peer_id,
+                        seq: rt.story_seq,
+                        flags: 0,
+                        msg: events::snapshot_to_story_msg(&event_snap),
+                    }
+                    .encode();
+                    for &(tpid, taddr) in &late_join_party_targets {
+                        let _ = send_raw_to_peer_locked(&rt, tpid, taddr, &event_bytes);
                     }
                 }
             }

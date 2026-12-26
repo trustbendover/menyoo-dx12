@@ -294,6 +294,57 @@ impl MenyooState {
                     "Dynamic Heist Director, convoy, vault, exotic car & supply drop jobs.",
                     true,
                 ));
+                items.push(MenuItem::submenu(
+                    "Races & Challenges",
+                    SubmenuId::CoopRaces,
+                    "Street races, Most Wanted, Top Speed, Hot Zone, and auto events.",
+                    true,
+                ));
+            }
+
+            SubmenuId::CoopRaces => {
+                let host = crate::coop::is_world_sync_authority()
+                    || crate::coop::status().mode == crate::coop::COOP_MODE_HOST;
+                let live = crate::coop::is_active();
+                let snap = crate::coop::current_event_snapshot();
+                items.push(MenuItem::sep("---Races & Challenges---"));
+                items.push(MenuItem::toggle(
+                    "Auto Freemode Events",
+                    crate::coop::auto_events_enabled(),
+                    Action::CoopToggleAutoEvents,
+                    "Host auto-starts a race or challenge on the chosen interval.",
+                    live && host,
+                ));
+                items.push(MenuItem::slider(
+                    "Event Interval",
+                    format!("{} min", crate::coop::auto_event_interval_min()),
+                    Action::CoopCycleEventInterval,
+                    "How often Auto Freemode Events starts the next event: 5, 8, or 12 minutes.",
+                    live && host,
+                ));
+                if snap.phase != 0 {
+                    items.push(MenuItem::tag(
+                        "Active Event",
+                        crate::coop::event_kind_name(snap.kind).to_owned(),
+                        "Live race or challenge status shared with the crew.",
+                        true,
+                    ));
+                }
+                for (label, kind, desc) in [
+                    ("Start Waypoint Sprint", crate::coop::EVENT_KIND_SPRINT, "Race from here to your map waypoint through generated checkpoints."),
+                    ("Start Quick Street Circuit", crate::coop::EVENT_KIND_CIRCUIT, "One-click 6 to 8 checkpoint loop around the crew's current location."),
+                    ("Start Most Wanted Survival", crate::coop::EVENT_KIND_WANTED, "Everyone gets 5 stars and must survive for 3 minutes."),
+                    ("Start Top Speed Battle", crate::coop::EVENT_KIND_SPEED, "Two-minute peak speed contest with a live leaderboard."),
+                    ("Start Hot Zone", crate::coop::EVENT_KIND_HOTZONE, "Hold the marked zone and earn the most time before the timer ends."),
+                ] {
+                    items.push(MenuItem::option(label, Action::CoopStartEvent(kind), desc, live && host));
+                }
+                items.push(MenuItem::option(
+                    "Abort / Clean Up Active Event",
+                    Action::CoopAbortEvent,
+                    "Stops the active race or challenge and clears markers, wanted, and NPCs.",
+                    live && host && crate::coop::event_is_active(),
+                ));
             }
 
             SubmenuId::CoopHeists => {
@@ -332,6 +383,12 @@ impl MenyooState {
                 ] {
                     items.push(MenuItem::option(label, Action::CoopStartHeist(kind), desc, live && host));
                 }
+                items.push(MenuItem::option(
+                    "Teleport to Active Heist",
+                    Action::CoopTeleportToHeist,
+                    "Places you safely beside the current heist objective or drop-off.",
+                    live && crate::coop::heist_is_active(),
+                ));
                 items.push(MenuItem::option(
                     "Abort / Clean Up Active Heist",
                     Action::CoopAbortHeist,
@@ -2803,7 +2860,7 @@ impl MenyooState {
                     self.push_toast(
                         "Co-Op Heists",
                         crate::coop::heist_kind_name(snap.kind),
-                        "Heist marked on GPS. Reach the site with your crew.",
+                        "GPS route and map pin set. Reach the site with your crew.",
                         Duration::from_secs(4),
                         true,
                     );
@@ -2814,6 +2871,93 @@ impl MenyooState {
                         "Cannot Start",
                         "Host a live session and finish or abort the current heist first.",
                         Duration::from_secs(4),
+                        false,
+                    );
+                }
+            }
+            Action::CoopToggleAutoEvents => {
+                let next = !crate::coop::auto_events_enabled();
+                crate::coop::set_auto_events_enabled(next);
+                self.push_toast(
+                    "Races & Challenges",
+                    if next { "Auto Events On" } else { "Auto Events Off" },
+                    if next {
+                        "Auto Freemode Events will start the next race or challenge on the interval."
+                    } else {
+                        "Auto Freemode Events stopped. Manual starts still work."
+                    },
+                    Duration::from_secs(3),
+                    true,
+                );
+            }
+            Action::CoopCycleEventInterval => {
+                let mins = crate::coop::cycle_auto_event_interval();
+                self.push_toast(
+                    "Races & Challenges",
+                    "Event Interval",
+                    &format!("Next automatic event every {mins} minutes."),
+                    Duration::from_secs(3),
+                    true,
+                );
+            }
+            Action::CoopStartEvent(kind) => {
+                let pos = self.world.player_xyz.unwrap_or([120.0, -200.0, 30.0]);
+                let waypoint = self.world.waypoint_xyz;
+                match crate::coop::start_event(kind, pos, waypoint, &[pos]) {
+                    Ok(()) => {
+                        if let Some(gps) = crate::coop::next_local_checkpoint() {
+                            let _ = hook::enqueue(MainThreadCmd::SetNewWaypoint(gps));
+                        }
+                        self.push_toast(
+                            "Races & Challenges",
+                            crate::coop::event_kind_name(kind),
+                            "3-2-1-GO. Follow the shared GPS and checkpoint markers.",
+                            Duration::from_secs(4),
+                            true,
+                        );
+                    }
+                    Err(err) => {
+                        sound::play(MenuSound::Error);
+                        self.push_toast(
+                            "Races & Challenges",
+                            "Cannot Start",
+                            &err,
+                            Duration::from_secs(4),
+                            false,
+                        );
+                    }
+                }
+            }
+            Action::CoopAbortEvent => {
+                let _ = crate::coop::abort_event();
+                self.push_toast(
+                    "Races & Challenges",
+                    "Event Aborted",
+                    "Active race or challenge cleaned up.",
+                    Duration::from_secs(3),
+                    true,
+                );
+            }
+            Action::CoopTeleportToHeist => {
+                if let Some(target) = crate::coop::heist_teleport_pos() {
+                    if !hook::enqueue(MainThreadCmd::TeleportSafe(target)) {
+                        let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
+                        let _ = trainer::direct_teleport(base, &self.rvas, target);
+                    }
+                    self.push_toast(
+                        "Co-Op Heists",
+                        "Warped to Heist",
+                        "Teleported beside the active heist objective.",
+                        Duration::from_secs(3),
+                        true,
+                    );
+                } else {
+                    sound::play(MenuSound::Error);
+                    self.push_toast(
+                        "Co-Op Heists",
+                        "No Active Heist",
+                        "Start or join a live heist before teleporting.",
+                        Duration::from_secs(3),
                         false,
                     );
                 }

@@ -86771,6 +86771,166 @@ fn apply_coop_heist_world(base: u64, rvas: &RvaTable) {
     }
 }
 
+#[cfg(feature = "coop")]
+fn apply_coop_event_world(base: u64, rvas: &RvaTable) {
+    static EVENT_PTRS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    if crate::coop::take_event_cleanup_request() {
+        let ptrs = EVENT_PTRS
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if !ptrs.is_empty() {
+            let local_ped = read_local_ped(base, rvas).unwrap_or(0);
+            despawn_coop_entities(base, rvas, &ptrs, local_ped, 0, &[]);
+        }
+    }
+    if let Some(snap) = crate::coop::take_event_spawn_request()
+        && snap.kind == crate::coop::EVENT_KIND_HOTZONE
+    {
+        let guard_hash = DEFAULT_PED_MODEL_HASH.load(Ordering::Relaxed);
+        if guard_hash != 0 {
+            for i in 0..3 {
+                let pos = [
+                    snap.zone_pos[0] + 3.0 + i as f32,
+                    snap.zone_pos[1] + 2.0,
+                    snap.zone_pos[2],
+                ];
+                spooner_spawn_ped_placed(
+                    base, rvas, guard_hash, pos, 180.0, true, false, false, false, true, true, 255,
+                );
+                let spawned = DIAG_LAST_SPAWNED_PED.load(Ordering::Relaxed);
+                if spawned > 0x10000
+                    && let Ok(mut ptrs) = EVENT_PTRS.lock()
+                {
+                    ptrs.push(spawned);
+                }
+            }
+        }
+    }
+    if let Some(cut) = crate::coop::take_event_payout()
+        && cut > 0
+    {
+        let _ = enqueue(MainThreadCmd::AddStoryCash {
+            amount: i64::from(cut),
+            bank: false,
+        });
+    }
+    static WANTED_HELD: AtomicBool = AtomicBool::new(false);
+    if crate::coop::event_wanted_live() {
+        apply_set_wanted_level_6star(base, rvas, 5);
+        WANTED_HELD.store(true, Ordering::Relaxed);
+    } else if WANTED_HELD.swap(false, Ordering::Relaxed) {
+        apply_set_wanted_level_6star(base, rvas, 0);
+    }
+}
+
+/// Keeps a native GPS route and pause-map / minimap blip on the live heist or race objective.
+/// Re-applies if the waypoint is missing or drifted, and clears both on finish, abort, or leave.
+#[cfg(feature = "coop")]
+fn step_coop_objective_nav(base: u64, rvas: &RvaTable) {
+    static NAV_BLIP: AtomicI32 = AtomicI32::new(0);
+    static NAV_RADIUS_BLIP: AtomicI32 = AtomicI32::new(0);
+    static NAV_LAST: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+    static NAV_OWNED: AtomicBool = AtomicBool::new(false);
+
+    let goal = crate::coop::heist_nav_goal().or_else(crate::coop::event_nav_goal);
+    let hotzone = crate::coop::current_event_snapshot();
+    let want_radius = hotzone.kind == crate::coop::EVENT_KIND_HOTZONE
+        && matches!(hotzone.phase, 1 | crate::coop::EVENT_PHASE_LIVE);
+
+    let clear_nav = |base: u64, rvas: &RvaTable| {
+        let h = NAV_BLIP.swap(0, Ordering::AcqRel);
+        if h != 0 {
+            destroy_native_blip_direct(base, rvas, h);
+        }
+        let rh = NAV_RADIUS_BLIP.swap(0, Ordering::AcqRel);
+        if rh != 0 {
+            destroy_native_blip_direct(base, rvas, rh);
+        }
+        if NAV_OWNED.swap(false, Ordering::AcqRel)
+            && let Some(cur) = read_native_waypoint_coords(base, rvas)
+            && let Ok(last) = NAV_LAST.try_lock()
+            && (cur[0] - last[0]).hypot(cur[1] - last[1]) < 12.0
+        {
+            apply_clear_waypoint(base, rvas);
+        }
+    };
+
+    let Some(pos) = goal.filter(|p| p.iter().all(|c| c.is_finite()) && p[0].hypot(p[1]) > 1.0) else {
+        clear_nav(base, rvas);
+        return;
+    };
+
+    let moved = NAV_LAST
+        .try_lock()
+        .map(|last| (last[0] - pos[0]).hypot(last[1] - pos[1]) > 2.0)
+        .unwrap_or(true);
+    let native = read_native_waypoint_coords(base, rvas);
+    let waypoint_ok = native.is_some_and(|cur| (cur[0] - pos[0]).hypot(cur[1] - pos[1]) <= 8.0);
+    if !waypoint_ok {
+        apply_set_new_waypoint(base, rvas, pos);
+        NAV_OWNED.store(true, Ordering::Release);
+    }
+    if let Ok(mut last) = NAV_LAST.try_lock() {
+        *last = pos;
+    }
+
+    let mut handle = NAV_BLIP.load(Ordering::Acquire);
+    if handle != 0 && !blip_handle_is_alive_direct(base, rvas, handle) {
+        handle = 0;
+        NAV_BLIP.store(0, Ordering::Release);
+    }
+    if handle == 0 || moved {
+        if handle != 0 {
+            destroy_native_blip_direct(base, rvas, handle);
+        }
+        let style = resolve_valid_blip_style(base, rvas, 0, false);
+        let created = create_native_blip_direct(
+            base,
+            rvas,
+            style,
+            false,
+            false,
+            pos,
+            0.0,
+            1,
+            &[],
+            "Co-Op Objective",
+        );
+        NAV_BLIP.store(created, Ordering::Release);
+    }
+
+    if want_radius {
+        let mut rh = NAV_RADIUS_BLIP.load(Ordering::Acquire);
+        if rh != 0 && (!blip_handle_is_alive_direct(base, rvas, rh) || moved) {
+            destroy_native_blip_direct(base, rvas, rh);
+            rh = 0;
+            NAV_RADIUS_BLIP.store(0, Ordering::Release);
+        }
+        if rh == 0 {
+            let style = resolve_valid_blip_style(base, rvas, 0, false);
+            let created = create_native_blip_direct(
+                base,
+                rvas,
+                style,
+                false,
+                true,
+                hotzone.zone_pos,
+                28.0,
+                1,
+                &[],
+                "Hot Zone",
+            );
+            NAV_RADIUS_BLIP.store(created, Ordering::Release);
+        }
+    } else {
+        let rh = NAV_RADIUS_BLIP.swap(0, Ordering::AcqRel);
+        if rh != 0 {
+            destroy_native_blip_direct(base, rvas, rh);
+        }
+    }
+}
+
 fn apply_coop_start_street_race(base: u64, rvas: &RvaTable) {
     if !crate::coop::is_active() {
         push_coop_toast(
@@ -92067,6 +92227,15 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     {
         crate::coop::tick_coop_heist(&local_frame, &mut actions);
         apply_coop_heist_world(base, rvas);
+        crate::coop::tick_coop_event(&local_frame, &mut actions);
+        apply_coop_event_world(base, rvas);
+        if !is_world_transition_or_loading_live(base, rvas) {
+            step_coop_objective_nav(base, rvas);
+        }
+    }
+    #[cfg(feature = "coop")]
+    if !crate::coop::is_active() && !is_world_transition_or_loading_live(base, rvas) {
+        step_coop_objective_nav(base, rvas);
     }
     #[cfg(feature = "coop")]
     process_coop_save_reload(base, rvas);

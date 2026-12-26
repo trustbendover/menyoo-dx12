@@ -2733,3 +2733,35 @@ fn heist_state_protocol_roundtrip_and_rejects_bad_coords() {
     };
     assert!(menyoo_mp_proto::StorySyncPacket::decode(&bad.encode()).is_none());
 }
+
+#[test]
+fn freemode_event_protocol_roundtrip() {
+    let mut checkpoints = [[0.0f32; 3]; menyoo_mp_proto::FREEMODE_MAX_CHECKPOINTS];
+    checkpoints[0] = [1.0, 2.0, 3.0];
+    let pkt = menyoo_mp_proto::StorySyncPacket {
+        peer_id: 4,
+        seq: 1,
+        flags: 0,
+        msg: menyoo_mp_proto::StorySyncMsg::FreemodeEvent {
+            event_id: 9,
+            kind: 0,
+            phase: 1,
+            flags: 1,
+            checkpoint_count: 1,
+            standing_count: 0,
+            timer_ms: 0,
+            countdown_ms: 3000,
+            pot: 30_000,
+            winner_cut: 20_000,
+            participant_cut: 4_000,
+            zone_pos: [1.0, 2.0, 3.0],
+            checkpoints,
+            standing_ids: [0; menyoo_mp_proto::FREEMODE_MAX_STANDINGS],
+            standing_scores: [0; menyoo_mp_proto::FREEMODE_MAX_STANDINGS],
+        },
+    };
+    assert_eq!(
+        menyoo_mp_proto::StorySyncPacket::decode(&pkt.encode()),
+        Some(pkt)
+    );
+}

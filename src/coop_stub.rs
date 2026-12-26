@@ -1738,9 +1738,27 @@ pub struct HeistHudSnapshot {
     pub distance_m: f32,
     pub loot_value: u32,
     pub cracking: bool,
+    pub compass: String,
+    pub goal_pos: [f32; 3],
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct EventHudSnapshot {
+    pub active: bool,
+    pub title: String,
+    pub line: String,
+    pub countdown: Option<String>,
+    pub markers: Vec<[f32; 3]>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EventSnapshot {
+    pub event_id: u32,
+    pub kind: u8,
+    pub phase: u8,
+    pub zone_pos: [f32; 3],
+}
+
 pub struct HeistSnapshot {
     pub heist_id: u32,
     pub kind: u8,
@@ -1965,7 +1983,20 @@ pub fn should_draw_compass() -> bool { false }
 #[inline(always)]
 pub fn should_draw_party_hud() -> bool { false }
 #[inline(always)]
-pub fn heist_hud_snapshot(_local_pos: [f32; 3]) -> HeistHudSnapshot { HeistHudSnapshot::default() }
+pub fn heist_hud_snapshot(_local_pos: [f32; 3], _heading_deg: f32) -> HeistHudSnapshot { HeistHudSnapshot::default() }
+#[inline(always)]
+pub fn heist_nav_goal() -> Option<[f32; 3]> { None }
+#[inline(always)]
+pub fn heist_teleport_pos() -> Option<[f32; 3]> { None }
+#[inline(always)]
+pub fn event_nav_goal() -> Option<[f32; 3]> { None }
+#[inline(always)]
+pub fn event_wanted_live() -> bool { false }
+#[inline(always)]
+pub fn project_cached_world(_pos: [f32; 3], _screen_w: f32, _screen_h: f32) -> Option<[f32; 2]> { None }
+#[inline(always)]
+pub fn current_event_snapshot() -> EventSnapshot { EventSnapshot::default() }
+pub const EVENT_PHASE_LIVE: u8 = 2;
 #[inline(always)]
 pub fn tick_coop_heist(_local: &LocalCoopFrame, _actions: &mut CoopTickActions) {}
 #[inline(always)]
@@ -1974,6 +2005,17 @@ pub fn take_heist_cleanup_request() -> bool { false }
 pub fn take_heist_spawn_request() -> Option<HeistSnapshot> { None }
 #[inline(always)]
 pub fn take_heist_payout() -> Option<(u32, u32)> { None }
+#[inline(always)]
+pub fn event_hud_snapshot(_local_pos: [f32; 3]) -> EventHudSnapshot { EventHudSnapshot::default() }
+#[inline(always)]
+pub fn tick_coop_event(_local: &LocalCoopFrame, _actions: &mut CoopTickActions) {}
+#[inline(always)]
+pub fn take_event_cleanup_request() -> bool { false }
+#[inline(always)]
+pub fn take_event_spawn_request() -> Option<EventSnapshot> { None }
+#[inline(always)]
+pub fn take_event_payout() -> Option<u32> { None }
+pub const EVENT_KIND_HOTZONE: u8 = 4;
 #[inline(always)]
 pub fn has_active_chat() -> bool { false }
 #[inline(always)]

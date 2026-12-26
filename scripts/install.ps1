@@ -160,8 +160,9 @@ function Copy-FileSafeHotSwap([string]$SrcPath, [string]$DstPath, [string]$Targe
             }
             foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
                 if (-not $p.ExecutablePath) { continue }
+                $isLmbHost = $p.Name -match '(?i)^(larp|larp-znver5|game_scarlett_master|vodka)\.exe$'
                 foreach ($cd in $checkDirs) {
-                    if ($p.ExecutablePath.StartsWith($cd, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    if ($p.ExecutablePath.StartsWith($cd, [System.StringComparison]::OrdinalIgnoreCase) -or $isLmbHost) {
                         $lbl = "{0} (PID {1})" -f $p.Name, $p.ProcessId
                         if ($seenLockers.Add($lbl)) { $lockers.Add($lbl) }
                         break
@@ -184,7 +185,15 @@ function Copy-FileSafeHotSwap([string]$SrcPath, [string]$DstPath, [string]$Targe
     }
 }
 
+function Assert-MenyooDoesNotTouchLmbRuntime([string]$Path) {
+    $leaf = [System.IO.Path]::GetFileName($Path)
+    if ($leaf -match '(?i)^(larp_runtime\.dll|lmb\.toml)$') {
+        throw "Refusing to modify LMB runtime file '$leaf'. Menyoo installs dxgi.dll and menyooStuff only."
+    }
+}
+
 function Copy-ProxyDllSafe([string]$SrcDll, [string]$DstDll, [string]$TargetDir) {
+    Assert-MenyooDoesNotTouchLmbRuntime $DstDll
     if (-not (Copy-FileSafeHotSwap $SrcDll $DstDll $TargetDir)) {
         exit 1
     }
@@ -2221,7 +2230,7 @@ function Test-IsCargoBuildDir([string]$Dir) {
     # Americas Launcher runs Vodka from sources\vodka\target\release -- that folder is the live runner.
     if ((Get-Command Test-AmericasLauncherRunnerDir -ErrorAction SilentlyContinue) -and (Test-AmericasLauncherRunnerDir $norm)) {
         $hasRunnerExe = @(Get-ChildItem -LiteralPath $norm -Filter "*.exe" -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '(?i)^(vodka|darner|larp|gimzzy|victory).*\.exe$' }).Count -gt 0
+            Where-Object { $_.Name -match '(?i)^(vodka|darner|larp|larp-znver5|gimzzy|victory).*\.exe$' }).Count -gt 0
         if ($hasRunnerExe) { return $false }
     }
     $isSourcesTarget = ($norm -match '(?i)\\sources\\[^\\]+\\target\\(release|debug|diagfast|diag|x86_64-pc-windows-[^\\]+\\(release|debug))$')

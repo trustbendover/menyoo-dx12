@@ -3871,6 +3871,7 @@ fn detect_menu_icon(item: &MenuItem, current_sub: SubmenuId) -> Option<MenuIcon>
             | SubmenuId::CoopPublicLobbies
             | SubmenuId::CoopParty
             | SubmenuId::CoopHeists
+            | SubmenuId::CoopRaces
             | SubmenuId::CoopPlayers
             | SubmenuId::CoopSessionSettings
             | SubmenuId::CoopHudChat
@@ -4798,9 +4799,14 @@ impl MenyooRenderer {
             #[cfg(feature = "coop")]
             {
                 let local = state.world.player_xyz.unwrap_or([0.0; 3]);
-                let heist = super::coop::heist_hud_snapshot(local);
+                let heist = super::coop::heist_hud_snapshot(local, state.world.heading_deg);
                 if heist.active {
                     self.draw_coop_heist_hud(&heist, &state.cfg);
+                    self.canvas.commit_dirty_region();
+                }
+                let event = super::coop::event_hud_snapshot(local);
+                if event.active {
+                    self.draw_coop_event_hud(&event, &state.cfg);
                     self.canvas.commit_dirty_region();
                 }
             }
@@ -8925,15 +8931,16 @@ impl MenyooRenderer {
     #[cfg(feature = "coop")]
     fn draw_coop_heist_hud(&mut self, snap: &super::coop::HeistHudSnapshot, cfg: &super::config::MenyooConfig) {
         let accent = Rgba::new(cfg.accent.r, cfg.accent.g, cfg.accent.b, 235);
+        let compass = if snap.compass.is_empty() { "•" } else { snap.compass.as_str() };
         let line = if snap.cracking {
             format!(
-                "{}  ·  {}  ·  {}%  ·  {:.0}m  ·  ${}",
-                snap.title, snap.objective, snap.progress_pct, snap.distance_m, snap.loot_value
+                "{}  ·  {}  ·  {}%  ·  {}  ·  {:.0}m  ·  ${}",
+                snap.title, snap.objective, snap.progress_pct, compass, snap.distance_m, snap.loot_value
             )
         } else {
             format!(
-                "{}  ·  {}  ·  {:.0}m  ·  ${}",
-                snap.title, snap.objective, snap.distance_m, snap.loot_value
+                "{}  ·  {}  ·  {}  ·  {:.0}m  ·  ${}",
+                snap.title, snap.objective, compass, snap.distance_m, snap.loot_value
             )
         };
         let (tw, th) = self.text.measure_volatile(&line, MenuFont::Arial, 15, true);
@@ -8966,6 +8973,63 @@ impl MenyooRenderer {
                 .fill_rect(bx + 12, by + 34, fill.max(0), 8, accent);
         }
         let _ = th;
+    }
+
+    /// Compact race and freemode challenge HUD pill, plus a large countdown glyph.
+    #[cfg(feature = "coop")]
+    fn draw_coop_event_hud(&mut self, snap: &super::coop::EventHudSnapshot, cfg: &super::config::MenyooConfig) {
+        let accent = Rgba::new(cfg.accent.r, cfg.accent.g, cfg.accent.b, 235);
+        let line = snap.line.clone();
+        let (tw, _th) = self.text.measure_volatile(&line, MenuFont::Arial, 15, true);
+        let bw = (tw + 36).clamp(280, 780);
+        let bh = 36;
+        let bx = ((self.canvas.logical_w() as i32 - bw) / 2).max(8);
+        let by = if super::coop::heist_hud_snapshot([0.0; 3], 0.0).active { 140 } else { 96 };
+        self.canvas
+            .fill_rounded_rect(bx, by, bw, bh, 10.0, Rgba::new(10, 14, 24, 220));
+        self.canvas
+            .stroke_rounded_rect(bx, by, bw, bh, 10.0, 10.0, 10.0, 10.0, 1.5, accent);
+        let shown = fit_text_ellipsis(&mut self.text, &line, MenuFont::Arial, 15, true, bw - 24);
+        self.text.draw_volatile(
+            &mut self.canvas,
+            &shown,
+            bx + 12,
+            by + 8,
+            MenuFont::Arial,
+            15,
+            true,
+            Rgba::new(248, 252, 255, 255),
+            Some((Rgba::new(0, 0, 0, 185), 1)),
+        );
+        let sw = self.canvas.logical_w() as f32;
+        let sh = CANVAS_H as f32;
+        for marker in &snap.markers {
+            if let Some(p) = super::coop::project_cached_world(*marker, sw, sh) {
+                self.canvas.fill_rounded_rect(
+                    p[0] as i32 - 7,
+                    p[1] as i32 - 7,
+                    14,
+                    14,
+                    7.0,
+                    accent,
+                );
+            }
+        }
+        if let Some(count) = snap.countdown.as_deref() {
+            let (cw, _) = self.text.measure_volatile(count, MenuFont::Arial, 42, true);
+            let cx = (self.canvas.logical_w() as i32 - cw) / 2;
+            self.text.draw_volatile(
+                &mut self.canvas,
+                count,
+                cx,
+                by + 48,
+                MenuFont::Arial,
+                42,
+                true,
+                accent,
+                Some((Rgba::new(0, 0, 0, 200), 2)),
+            );
+        }
     }
 
     /// Draws the Multiplayer Party Modes & Story Co-Op live HUD (Race countdown/standings,

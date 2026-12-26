@@ -405,6 +405,10 @@ pub const STORY_WORLD_ENV_SYNC: u8 = 16;
 pub const STORY_SEATED_OCCUPANTS: u8 = 17;
 /// Host-authoritative Co-Op Heist state snapshot (`STORY_HEIST_STATE = 18`).
 pub const STORY_HEIST_STATE: u8 = 18;
+/// Host-authoritative freemode race / challenge snapshot (`STORY_FREEMODE_EVENT = 19`).
+pub const STORY_FREEMODE_EVENT: u8 = 19;
+pub const FREEMODE_MAX_CHECKPOINTS: usize = 8;
+pub const FREEMODE_MAX_STANDINGS: usize = 8;
 /// Maximum participant peer ids carried in one heist snapshot.
 pub const HEIST_MAX_PARTICIPANTS: usize = 8;
 
@@ -2865,6 +2869,24 @@ pub enum StorySyncMsg {
         dropoff_pos: [f32; 3],
         participants: [u32; HEIST_MAX_PARTICIPANTS],
     },
+    /// Host -> Guest freemode race and challenge snapshot.
+    FreemodeEvent {
+        event_id: u32,
+        kind: u8,
+        phase: u8,
+        flags: u8,
+        checkpoint_count: u8,
+        standing_count: u8,
+        timer_ms: u32,
+        countdown_ms: u32,
+        pot: u32,
+        winner_cut: u32,
+        participant_cut: u32,
+        zone_pos: [f32; 3],
+        checkpoints: [[f32; 3]; FREEMODE_MAX_CHECKPOINTS],
+        standing_ids: [u32; FREEMODE_MAX_STANDINGS],
+        standing_scores: [u32; FREEMODE_MAX_STANDINGS],
+    },
 }
 
 /// Story Mode Co-Op packet (`PKT_STORY_SYNC` = 7).
@@ -3214,6 +3236,50 @@ impl StorySyncPacket {
                 w.write_f32(dropoff_pos[2]);
                 for pid in participants.iter().take(usize::from(count)) {
                     w.write_u32(*pid);
+                }
+            }
+            StorySyncMsg::FreemodeEvent {
+                event_id,
+                kind,
+                phase,
+                flags,
+                checkpoint_count,
+                standing_count,
+                timer_ms,
+                countdown_ms,
+                pot,
+                winner_cut,
+                participant_cut,
+                zone_pos,
+                checkpoints,
+                standing_ids,
+                standing_scores,
+            } => {
+                w.patch_u8(6, STORY_FREEMODE_EVENT);
+                w.write_u32(*event_id);
+                w.write_u8(*kind);
+                w.write_u8(*phase);
+                w.write_u8(*flags);
+                let cp_count = (*checkpoint_count).min(FREEMODE_MAX_CHECKPOINTS as u8);
+                let st_count = (*standing_count).min(FREEMODE_MAX_STANDINGS as u8);
+                w.write_u8(cp_count);
+                w.write_u8(st_count);
+                w.write_u32(*timer_ms);
+                w.write_u32(*countdown_ms);
+                w.write_u32(*pot);
+                w.write_u32(*winner_cut);
+                w.write_u32(*participant_cut);
+                w.write_f32(zone_pos[0]);
+                w.write_f32(zone_pos[1]);
+                w.write_f32(zone_pos[2]);
+                for cp in checkpoints.iter().take(usize::from(cp_count)) {
+                    w.write_f32(cp[0]);
+                    w.write_f32(cp[1]);
+                    w.write_f32(cp[2]);
+                }
+                for i in 0..usize::from(st_count) {
+                    w.write_u32(standing_ids[i]);
+                    w.write_u32(standing_scores[i]);
                 }
             }
             StorySyncMsg::SeatedMissionOccupants { seq, occupants } => {
@@ -3634,6 +3700,53 @@ impl StorySyncPacket {
                     target_pos,
                     dropoff_pos,
                     participants,
+                }
+            }
+            STORY_FREEMODE_EVENT => {
+                let event_id = r.read_u32()?;
+                let kind = r.read_u8()?;
+                let phase = r.read_u8()?;
+                let flags = r.read_u8()?;
+                let checkpoint_count = r.read_u8()?.min(FREEMODE_MAX_CHECKPOINTS as u8);
+                let standing_count = r.read_u8()?.min(FREEMODE_MAX_STANDINGS as u8);
+                let timer_ms = r.read_u32()?;
+                let countdown_ms = r.read_u32()?;
+                let pot = r.read_u32()?;
+                let winner_cut = r.read_u32()?;
+                let participant_cut = r.read_u32()?;
+                let zone_pos = r.read_f32x3()?;
+                if !is_valid_pos3(zone_pos) {
+                    return None;
+                }
+                let mut checkpoints = [[0.0f32; 3]; FREEMODE_MAX_CHECKPOINTS];
+                for cp in checkpoints.iter_mut().take(usize::from(checkpoint_count)) {
+                    *cp = r.read_f32x3()?;
+                    if !is_valid_pos3(*cp) {
+                        return None;
+                    }
+                }
+                let mut standing_ids = [0u32; FREEMODE_MAX_STANDINGS];
+                let mut standing_scores = [0u32; FREEMODE_MAX_STANDINGS];
+                for i in 0..usize::from(standing_count) {
+                    standing_ids[i] = r.read_u32()?;
+                    standing_scores[i] = r.read_u32()?;
+                }
+                StorySyncMsg::FreemodeEvent {
+                    event_id,
+                    kind,
+                    phase,
+                    flags,
+                    checkpoint_count,
+                    standing_count,
+                    timer_ms,
+                    countdown_ms,
+                    pot,
+                    winner_cut,
+                    participant_cut,
+                    zone_pos,
+                    checkpoints,
+                    standing_ids,
+                    standing_scores,
                 }
             }
             STORY_SEATED_OCCUPANTS => {
@@ -4604,5 +4717,47 @@ mod tests {
         let raw = pkt.encode();
         assert!(raw.len() <= MAX_UDP_PAYLOAD);
         assert_eq!(StorySyncPacket::decode(&raw), Some(pkt));
+    }
+
+    #[test]
+    fn freemode_event_story_sync_roundtrip_and_rejects_bad_checkpoint() {
+        let mut checkpoints = [[0.0f32; 3]; FREEMODE_MAX_CHECKPOINTS];
+        checkpoints[0] = [10.0, 20.0, 30.0];
+        checkpoints[1] = [40.0, 50.0, 30.0];
+        let mut standing_ids = [0u32; FREEMODE_MAX_STANDINGS];
+        let mut standing_scores = [0u32; FREEMODE_MAX_STANDINGS];
+        standing_ids[0] = 7;
+        standing_scores[0] = 1200;
+        let pkt = StorySyncPacket {
+            peer_id: 2,
+            seq: 3,
+            flags: 0,
+            msg: StorySyncMsg::FreemodeEvent {
+                event_id: 44,
+                kind: 1,
+                phase: 2,
+                flags: 1,
+                checkpoint_count: 2,
+                standing_count: 1,
+                timer_ms: 12_000,
+                countdown_ms: 0,
+                pot: 40_000,
+                winner_cut: 25_000,
+                participant_cut: 5_000,
+                zone_pos: [100.0, 200.0, 30.0],
+                checkpoints,
+                standing_ids,
+                standing_scores,
+            },
+        };
+        let raw = pkt.encode();
+        assert!(raw.len() <= MAX_UDP_PAYLOAD);
+        assert_eq!(StorySyncPacket::decode(&raw), Some(pkt.clone()));
+
+        let mut bad = pkt;
+        if let StorySyncMsg::FreemodeEvent { checkpoints, .. } = &mut bad.msg {
+            checkpoints[0] = [f32::NAN, 0.0, 0.0];
+        }
+        assert!(StorySyncPacket::decode(&bad.encode()).is_none());
     }
 }
