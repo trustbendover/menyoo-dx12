@@ -2939,7 +2939,9 @@ impl MenyooState {
                 );
             }
             Action::CoopTeleportToHeist => {
-                if let Some(target) = crate::coop::heist_teleport_pos() {
+                if let Some(mut target) = crate::coop::heist_teleport_pos() {
+                    // Z = 0 asks the safe teleporter to settle onto loaded ground beside the objective.
+                    target[2] = 0.0;
                     if !hook::enqueue(MainThreadCmd::TeleportSafe(target)) {
                         let base = BRIDGE.title_image_base.load(Ordering::Relaxed);
                         let _ = trainer::direct_teleport(base, &self.rvas, target);

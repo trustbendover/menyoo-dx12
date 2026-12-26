@@ -541,7 +541,13 @@ pub fn heist_nav_goal() -> Option<[f32; 3]> {
 }
 
 pub fn heist_teleport_pos() -> Option<[f32; 3]> {
-    heist_nav_goal().map(|p| [p[0] + 4.0, p[1] + 3.0, p[2] + 1.0])
+    heist_nav_goal().and_then(|p| {
+        if !p.iter().all(|c| c.is_finite()) {
+            return None;
+        }
+        // Keep XY beside the objective. Z is resolved to ground by the safe teleporter.
+        Some([p[0] + 4.0, p[1] + 3.0, p[2]])
+    })
 }
 
 /// Relative compass label from player heading (`atan2(dx, dy)`, 0 = +Y) to a world goal.
@@ -1004,6 +1010,9 @@ mod tests {
         // Persistence contract: the live goal stays stable across repeated polls until the phase changes.
         assert_eq!(heist_goal_for_phase(HEIST_PHASE_ACTIVE, site, drop), heist_goal_for_phase(HEIST_PHASE_CRACKING, site, drop));
         assert_ne!(heist_goal_for_phase(HEIST_PHASE_ACTIVE, site, drop), heist_goal_for_phase(HEIST_PHASE_ESCAPE, site, drop));
+        let tp = heist_teleport_pos();
+        assert!(tp.is_none());
+        assert!(heist_goal_for_phase(HEIST_PHASE_ACTIVE, [f32::NAN, 1.0, 2.0], drop).is_none());
         assert_eq!(compass_label([0.0, 0.0, 10.0], 0.0, [0.0, 80.0, 10.0]), "▲ 0°");
         assert!(compass_label([0.0, 0.0, 10.0], 0.0, [80.0, 0.0, 10.0]).contains('▶'));
     }

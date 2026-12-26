@@ -86774,7 +86774,11 @@ fn apply_coop_heist_world(base: u64, rvas: &RvaTable) {
 #[cfg(feature = "coop")]
 fn apply_coop_event_world(base: u64, rvas: &RvaTable) {
     static EVENT_PTRS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    static HOTZONE_SPAWN_LEFT: AtomicU8 = AtomicU8::new(0);
+    static HOTZONE_SPAWN_POS: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+    static HOTZONE_LAST_PED: AtomicU64 = AtomicU64::new(0);
     if crate::coop::take_event_cleanup_request() {
+        HOTZONE_SPAWN_LEFT.store(0, Ordering::Release);
         let ptrs = EVENT_PTRS
             .lock()
             .map(|mut g| std::mem::take(&mut *g))
@@ -86787,24 +86791,35 @@ fn apply_coop_event_world(base: u64, rvas: &RvaTable) {
     if let Some(snap) = crate::coop::take_event_spawn_request()
         && snap.kind == crate::coop::EVENT_KIND_HOTZONE
     {
+        HOTZONE_SPAWN_LEFT.store(3, Ordering::Release);
+        if let Ok(mut pos) = HOTZONE_SPAWN_POS.lock() {
+            *pos = snap.zone_pos;
+        }
+        HOTZONE_LAST_PED.store(DIAG_LAST_SPAWNED_PED.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    let spawned_now = DIAG_LAST_SPAWNED_PED.load(Ordering::Relaxed);
+    let prev_ped = HOTZONE_LAST_PED.load(Ordering::Relaxed);
+    if spawned_now > 0x10000 && spawned_now != prev_ped {
+        HOTZONE_LAST_PED.store(spawned_now, Ordering::Relaxed);
+        if let Ok(mut ptrs) = EVENT_PTRS.lock()
+            && !ptrs.contains(&spawned_now)
+        {
+            ptrs.push(spawned_now);
+        }
+    }
+    let left = HOTZONE_SPAWN_LEFT.load(Ordering::Acquire);
+    if left > 0 {
         let guard_hash = DEFAULT_PED_MODEL_HASH.load(Ordering::Relaxed);
-        if guard_hash != 0 {
-            for i in 0..3 {
-                let pos = [
-                    snap.zone_pos[0] + 3.0 + i as f32,
-                    snap.zone_pos[1] + 2.0,
-                    snap.zone_pos[2],
-                ];
-                spooner_spawn_ped_placed(
-                    base, rvas, guard_hash, pos, 180.0, true, false, false, false, true, true, 255,
-                );
-                let spawned = DIAG_LAST_SPAWNED_PED.load(Ordering::Relaxed);
-                if spawned > 0x10000
-                    && let Ok(mut ptrs) = EVENT_PTRS.lock()
-                {
-                    ptrs.push(spawned);
-                }
-            }
+        let zone = HOTZONE_SPAWN_POS.lock().map(|p| *p).unwrap_or([0.0; 3]);
+        if guard_hash != 0 && zone.iter().all(|c| c.is_finite()) {
+            let i = 3u8.saturating_sub(left);
+            let pos = [zone[0] + 3.0 + f32::from(i), zone[1] + 2.0, zone[2]];
+            spooner_spawn_ped_placed(
+                base, rvas, guard_hash, pos, 180.0, true, false, false, false, true, true, 255,
+            );
+            HOTZONE_SPAWN_LEFT.store(left - 1, Ordering::Release);
+        } else {
+            HOTZONE_SPAWN_LEFT.store(0, Ordering::Release);
         }
     }
     if let Some(cut) = crate::coop::take_event_payout()

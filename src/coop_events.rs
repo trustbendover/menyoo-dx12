@@ -88,6 +88,8 @@ struct EventRuntime {
     local_peak_cms: u32,
     local_hold_ms: u32,
     finish_order: Vec<u32>,
+    peer_cp: Vec<(u32, u8)>,
+    first_finish_ms: u64,
 }
 
 impl Default for EventRuntime {
@@ -108,6 +110,8 @@ impl Default for EventRuntime {
             local_peak_cms: 0,
             local_hold_ms: 0,
             finish_order: Vec::new(),
+            peer_cp: Vec::new(),
+            first_finish_ms: 0,
         }
     }
 }
@@ -141,6 +145,8 @@ static EVENT: Mutex<EventRuntime> = Mutex::new(EventRuntime {
     local_peak_cms: 0,
     local_hold_ms: 0,
     finish_order: Vec::new(),
+    peer_cp: Vec::new(),
+    first_finish_ms: 0,
 });
 
 fn lock_event() -> std::sync::MutexGuard<'static, EventRuntime> {
@@ -523,15 +529,26 @@ pub fn take_event_payout() -> Option<u32> {
     }
     let local = COOP_LOCAL_PEER_ID.load(Ordering::Relaxed);
     let winner = rt.snap.standings.first().map(|s| s.0);
-    let participated = rt.snap.standings.iter().any(|(id, _)| *id == local) || local != 0;
-    if !participated {
+    let local_score = rt
+        .snap
+        .standings
+        .iter()
+        .find(|(id, _)| *id == local)
+        .map(|(_, score)| *score);
+    let Some(score) = local_score else {
+        return None;
+    };
+    if rt.snap.kind == EVENT_KIND_WANTED && !wanted_payout_eligible(score) {
+        rt.payout_id = rt.snap.event_id;
         return None;
     }
     rt.payout_id = rt.snap.event_id;
     Some(if winner == Some(local) {
         rt.snap.winner_cut
-    } else {
+    } else if score > 0 {
         rt.snap.participant_cut
+    } else {
+        return None;
     })
 }
 
@@ -638,6 +655,8 @@ fn begin_event_locked(
     rt.local_peak_cms = 0;
     rt.local_hold_ms = 0;
     rt.finish_order.clear();
+    rt.peer_cp.clear();
+    rt.first_finish_ms = 0;
     rt.dirty = true;
     rt.spawn_pending = kind == EVENT_KIND_HOTZONE;
     rt.cleanup_pending = false;
@@ -758,18 +777,32 @@ pub fn tick_host_event(local: &LocalCoopFrame, actions: &mut CoopTickActions) {
             for (id, pos, hp, speed_cms) in &samples {
                 let score = match rt.snap.kind {
                     EVENT_KIND_SPRINT | EVENT_KIND_CIRCUIT => {
-                        let mut cp = 0u32;
-                        if *id == COOP_LOCAL_PEER_ID.load(Ordering::Relaxed) {
-                            cp = u32::from(rt.local_cp);
+                        let mut cp = if *id == COOP_LOCAL_PEER_ID.load(Ordering::Relaxed) {
+                            rt.local_cp
                         } else {
-                            for (i, point) in rt.snap.checkpoints.iter().enumerate() {
-                                if dist2(*pos, *point) <= CHECKPOINT_RADIUS_M * 1.5 {
-                                    cp = (i as u32) + 1;
-                                }
-                            }
+                            rt.peer_cp
+                                .iter()
+                                .find(|(pid, _)| pid == id)
+                                .map(|(_, n)| *n)
+                                .unwrap_or(0)
+                        };
+                        let hit_next = rt
+                            .snap
+                            .checkpoints
+                            .get(usize::from(cp))
+                            .is_some_and(|point| dist2(*pos, *point) <= CHECKPOINT_RADIUS_M * 1.5);
+                        cp = advance_checkpoint(cp, rt.snap.checkpoints.len() as u8, hit_next);
+                        if let Some(slot) = rt.peer_cp.iter_mut().find(|(pid, _)| pid == id) {
+                            slot.1 = cp;
+                        } else {
+                            rt.peer_cp.push((*id, cp));
                         }
+                        let cp = u32::from(cp);
                         if cp as usize >= rt.snap.checkpoints.len() && !rt.finish_order.contains(id) {
                             rt.finish_order.push(*id);
+                            if rt.first_finish_ms == 0 {
+                                rt.first_finish_ms = now;
+                            }
                         }
                         let finish_bonus = rt
                             .finish_order
@@ -810,7 +843,13 @@ pub fn tick_host_event(local: &LocalCoopFrame, actions: &mut CoopTickActions) {
             let done = match rt.snap.kind {
                 EVENT_KIND_SPRINT | EVENT_KIND_CIRCUIT => {
                     !rt.snap.checkpoints.is_empty()
-                        && (!rt.finish_order.is_empty() || rt.snap.timer_ms >= RACE_TIMEOUT_MS)
+                        && race_should_finish(
+                            rt.finish_order.len(),
+                            samples.len(),
+                            rt.first_finish_ms,
+                            now,
+                            rt.snap.timer_ms,
+                        )
                 }
                 EVENT_KIND_WANTED => rt.snap.timer_ms >= WANTED_MS,
                 EVENT_KIND_SPEED => rt.snap.timer_ms >= SPEED_MS,
@@ -959,5 +998,35 @@ mod tests {
         assert_eq!(pot, 40_000);
         assert!(winner > bonus);
         assert_eq!(winner + bonus, pot);
+    }
+
+    #[test]
+    fn race_waits_for_other_finishers_and_wanted_death_skips_payout() {
+        assert!(!super::race_should_finish(1, 2, 0, 1_000, 5_000));
+        assert!(super::race_should_finish(2, 2, 0, 1_000, 5_000));
+        assert!(super::race_should_finish(1, 2, 1_000, 1_000 + 25_000, 30_000));
+        assert!(!super::wanted_payout_eligible(0));
+        assert!(super::wanted_payout_eligible(1));
+        assert_eq!(super::advance_checkpoint(0, 6, true), 1);
+        assert_eq!(super::advance_checkpoint(0, 6, false), 0);
+        assert_eq!(super::advance_checkpoint(5, 6, true), 6);
+    }
+}
+
+fn race_should_finish(finished: usize, racers: usize, first_finish_ms: u64, now: u64, timer_ms: u32) -> bool {
+    finished >= racers.max(1)
+        || (first_finish_ms != 0 && now.saturating_sub(first_finish_ms) >= 25_000)
+        || timer_ms >= RACE_TIMEOUT_MS
+}
+
+fn wanted_payout_eligible(score: u32) -> bool {
+    score > 0
+}
+
+fn advance_checkpoint(current: u8, total: u8, hit_next: bool) -> u8 {
+    if hit_next && current < total {
+        current.saturating_add(1)
+    } else {
+        current
     }
 }

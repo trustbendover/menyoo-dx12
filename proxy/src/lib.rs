@@ -9145,18 +9145,45 @@ fn publish_sony_hid_parsed(p: &SonyHidParsed) {
 /// route pad reads through the XInput / RawInput / HID APIs Menyoo already snoops.
 /// Shared HID opens only; never takes exclusive ownership of the controller.
 fn poll_sony_hid_fallback() {
-    if !menyoo_dx12::config::controller_support_enabled() || is_host_passthrough_mode() {
+    let saved_err = unsafe { GetLastError() };
+    if !menyoo_dx12::config::controller_support_enabled()
+        || is_host_passthrough_mode()
+        || PROXY_DETACHING.load(Ordering::Acquire)
+    {
+        close_sony_hid_fallback_handles();
+        unsafe { SetLastError(saved_err) };
         return;
     }
-    let saved_err = unsafe { GetLastError() };
     poll_sony_hid_fallback_inner();
     unsafe { SetLastError(saved_err) };
+}
+
+fn close_sony_hid_fallback_handles() {
+    let Some(api) = sony_hid_fallback_api() else {
+        return;
+    };
+    if let Ok(mut slots) = SONY_HID_FALLBACK_HANDLES.try_lock() {
+        for (h, _) in slots.drain(..) {
+            unsafe { (api.close_handle)(h as *mut c_void) };
+        }
+    }
+}
+
+static SONY_HID_FALLBACK_HANDLES: Mutex<Vec<(isize, SonyHidKind)>> = Mutex::new(Vec::new());
+
+/// Effective parser length for a successful `HidD_GetInputReport` into a max-sized buffer.
+/// USB DualSense/DS4 reports are 64 bytes; Bluetooth extended reports are 78.
+fn sony_hid_report_parse_len(report_id: u8, filled_cap: usize) -> usize {
+    match report_id {
+        0x31 | 0x11 => filled_cap.min(78).max(12),
+        _ if filled_cap >= 64 => 64,
+        _ => filled_cap,
+    }
 }
 
 fn poll_sony_hid_fallback_inner() {
     static LAST_POLL_MS: AtomicU64 = AtomicU64::new(0);
     static LAST_SCAN_MS: AtomicU64 = AtomicU64::new(0);
-    static HANDLES: Mutex<Vec<(isize, SonyHidKind)>> = Mutex::new(Vec::new());
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -9172,12 +9199,12 @@ fn poll_sony_hid_fallback_inner() {
     };
     if now.saturating_sub(LAST_SCAN_MS.load(Ordering::Relaxed)) >= 2_000 {
         LAST_SCAN_MS.store(now, Ordering::Relaxed);
-        if let Ok(mut slots) = HANDLES.try_lock() {
+        if let Ok(mut slots) = SONY_HID_FALLBACK_HANDLES.try_lock() {
             for (h, _) in slots.drain(..) {
                 unsafe { (api.close_handle)(h as *mut c_void) };
             }
             for path in enumerate_sony_hid_paths(api) {
-                let h = unsafe {
+                let mut h = unsafe {
                     (api.create_file)(
                         path.as_ptr(),
                         0x8000_0000 | 0x4000_0000,
@@ -9188,6 +9215,19 @@ fn poll_sony_hid_fallback_inner() {
                         std::ptr::null_mut(),
                     )
                 };
+                if h.is_null() || h as isize == -1 {
+                    h = unsafe {
+                        (api.create_file)(
+                            path.as_ptr(),
+                            0x8000_0000,
+                            0x0000_0001 | 0x0000_0002,
+                            std::ptr::null_mut(),
+                            3,
+                            0,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                }
                 if h.is_null() || h as isize == -1 {
                     continue;
                 }
@@ -9210,25 +9250,31 @@ fn poll_sony_hid_fallback_inner() {
             }
         }
     }
-    let Ok(slots) = HANDLES.try_lock() else {
+    let Ok(mut slots) = SONY_HID_FALLBACK_HANDLES.try_lock() else {
         return;
     };
-    for &(h, kind) in slots.iter() {
+    slots.retain(|&(h, kind)| {
         let mut report = [0u8; 78];
         report[0] = 0x01;
-        let ok = unsafe { (api.get_input)(h as *mut c_void, report.as_mut_ptr(), report.len() as u32) };
+        let mut ok = unsafe { (api.get_input)(h as *mut c_void, report.as_mut_ptr(), 64) };
+        let mut filled = 64usize;
         if ok == 0 {
-            report[0] = 0x31;
-            let ok31 = unsafe { (api.get_input)(h as *mut c_void, report.as_mut_ptr(), report.len() as u32) };
-            if ok31 == 0 {
-                continue;
-            }
+            report = [0u8; 78];
+            report[0] = if matches!(kind, SonyHidKind::DualShock4) { 0x11 } else { 0x31 };
+            ok = unsafe { (api.get_input)(h as *mut c_void, report.as_mut_ptr(), 78) };
+            filled = 78;
         }
-        if let Some(parsed) = parse_sony_hid_report(kind, &report) {
+        if ok == 0 {
+            unsafe { (api.close_handle)(h as *mut c_void) };
+            return false;
+        }
+        let parse_len = sony_hid_report_parse_len(report[0], filled);
+        if let Some(parsed) = parse_sony_hid_report(kind, &report[..parse_len]) {
             note_proxy_controller_detected(parsed.detect_bit);
             publish_sony_hid_parsed(&parsed);
         }
-    }
+        true
+    });
 }
 
 #[derive(Clone, Copy)]
@@ -22028,5 +22074,13 @@ mod tests {
         menyoo_dx12::menu::BRIDGE.menu_open.store(prev_open, Ordering::Relaxed);
         clear_all_swallowed_input_bitmaps();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sony_hid_fallback_keeps_usb_reports_at_64_bytes() {
+        assert_eq!(sony_hid_report_parse_len(0x01, 78), 64);
+        assert_eq!(sony_hid_report_parse_len(0x01, 64), 64);
+        assert_eq!(sony_hid_report_parse_len(0x31, 78), 78);
+        assert_eq!(sony_hid_report_parse_len(0x11, 78), 78);
     }
 }

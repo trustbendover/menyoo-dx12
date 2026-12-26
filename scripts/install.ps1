@@ -160,9 +160,10 @@ function Copy-FileSafeHotSwap([string]$SrcPath, [string]$DstPath, [string]$Targe
             }
             foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
                 if (-not $p.ExecutablePath) { continue }
-                $isLmbHost = $p.Name -match '(?i)^(larp|larp-znver5|game_scarlett_master|vodka)\.exe$'
+                $isRunnerHost = $p.Name -match '(?i)^(larp|larp-znver5|game_scarlett_master|vodka)\.exe$'
                 foreach ($cd in $checkDirs) {
-                    if ($p.ExecutablePath.StartsWith($cd, [System.StringComparison]::OrdinalIgnoreCase) -or $isLmbHost) {
+                    $inTarget = $p.ExecutablePath.StartsWith($cd, [System.StringComparison]::OrdinalIgnoreCase)
+                    if ($inTarget -or ($isRunnerHost -and $inTarget)) {
                         $lbl = "{0} (PID {1})" -f $p.Name, $p.ProcessId
                         if ($seenLockers.Add($lbl)) { $lockers.Add($lbl) }
                         break
