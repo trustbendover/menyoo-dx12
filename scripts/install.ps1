@@ -40,7 +40,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$SCRIPT_VERSION = "v4.4.2"
+$SCRIPT_VERSION = "v4.4.3"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $AmericasDetectScript = Join-Path $PSScriptRoot "americas-detect.ps1"
 if (Test-Path -LiteralPath $AmericasDetectScript -PathType Leaf) {

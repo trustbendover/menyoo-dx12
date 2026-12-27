@@ -86735,6 +86735,7 @@ fn heist_log(line: &str) {
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(f, "{line}");
+        let _ = f.flush();
     }
 }
 
@@ -87147,14 +87148,23 @@ fn write_coop_gps_route(base: u64, rvas: &RvaTable, pos: [f32; 3]) {
     if base <= 0x10000 {
         return;
     }
-    if rvas.gps_waypoint_active != 0 {
+    // These are plain globals the trainer already reads. Never call a script-native
+    // wrapper here: `set_objective_blip_active` expects a live `scrNativeCallContext`.
+    if rvas.gps_waypoint_active != 0
+        && trainer::safe_read::<u8>((base + rvas.gps_waypoint_active) as usize).is_some()
+    {
         let _ = trainer::safe_write::<u8>((base + rvas.gps_waypoint_active) as usize, 1);
     }
-    if rvas.gps_waypoint_pos != 0 {
+    if rvas.gps_waypoint_pos != 0
+        && trainer::safe_read::<[f32; 4]>((base + rvas.gps_waypoint_pos) as usize).is_some()
+    {
         let _ = trainer::safe_write::<[f32; 4]>((base + rvas.gps_waypoint_pos) as usize, [pos[0], pos[1], pos[2], 0.0]);
     }
     for slot in [rvas.gps_route_slot0, rvas.gps_route_slot1, rvas.gps_route_slots_base] {
-        if slot == 0 {
+        if slot == 0 || trainer::safe_read::<u8>((base + slot) as usize).is_none() {
+            continue;
+        }
+        if trainer::safe_read::<[f32; 4]>((base + slot + 0x10) as usize).is_none() {
             continue;
         }
         let _ = trainer::safe_write::<u8>((base + slot) as usize, 1);
@@ -87175,14 +87185,19 @@ fn force_coop_blip_visible(base: u64, rvas: &RvaTable, handle: i32, pos: [f32; 3
     }
     let vis_off = if rvas.blip_display_state_off != 0 { rvas.blip_display_state_off } else { 0x0c1 };
     let pos_off = if rvas.blip_world_pos_off != 0 { rvas.blip_world_pos_off } else { 0x020 };
-    let vis = trainer::safe_read::<u8>((blip + vis_off) as usize).unwrap_or(0);
+    let Some(vis) = trainer::safe_read::<u8>((blip + vis_off) as usize) else {
+        return;
+    };
     if vis <= 3 {
         // Mission objective reader treats display <= 3 as hidden. 8 shows on minimap and pause map.
         let _ = trainer::safe_write::<u8>((blip + vis_off) as usize, 8);
     }
-    let _ = trainer::safe_write::<[f32; 4]>((blip + pos_off) as usize, [pos[0], pos[1], pos[2], 0.0]);
-    if rvas.blip_style_gps_flags_off != 0 {
-        let flags = trainer::safe_read::<u32>((blip + rvas.blip_style_gps_flags_off) as usize).unwrap_or(0);
+    if trainer::safe_read::<[f32; 4]>((blip + pos_off) as usize).is_some() {
+        let _ = trainer::safe_write::<[f32; 4]>((blip + pos_off) as usize, [pos[0], pos[1], pos[2], 0.0]);
+    }
+    if rvas.blip_style_gps_flags_off != 0
+        && let Some(flags) = trainer::safe_read::<u32>((blip + rvas.blip_style_gps_flags_off) as usize)
+    {
         let _ = trainer::safe_write::<u32>((blip + rvas.blip_style_gps_flags_off) as usize, flags | 1);
     }
 }
@@ -87197,7 +87212,9 @@ fn create_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &
         if rvas.fn_blip_resolve_ptr != 0 {
             let resolve: extern "system" fn(i32) -> u64 =
                 unsafe { std::mem::transmute((base + rvas.fn_blip_resolve_ptr) as usize) };
-            COOP_OBJ_NAV_CTX.store(resolve(native), Ordering::Release);
+            // Resolved blip pointer is not the resource context `blip_set_objective_direct` needs.
+            let _ = resolve(native);
+            COOP_OBJ_NAV_CTX.store(0, Ordering::Release);
         }
         return native;
     }
@@ -87220,7 +87237,7 @@ fn create_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &
             res.0[0x3e],
             res.0[0x3f],
         ]);
-        COOP_OBJ_NAV_CTX.store(ctx, Ordering::Release);
+        COOP_OBJ_NAV_CTX.store(if ctx > 0x10000 { ctx } else { 0 }, Ordering::Release);
         if handle != 0 {
             if rvas.fn_set_blip_sprite != 0 {
                 let set_sp: extern "system" fn(i32, u32, u8) =
@@ -87235,7 +87252,8 @@ fn create_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &
     if created != 0 && rvas.fn_blip_resolve_ptr != 0 {
         let resolve: extern "system" fn(i32) -> u64 =
             unsafe { std::mem::transmute((base + rvas.fn_blip_resolve_ptr) as usize) };
-        COOP_OBJ_NAV_CTX.store(resolve(created), Ordering::Release);
+        let _ = resolve(created);
+        COOP_OBJ_NAV_CTX.store(0, Ordering::Release);
     }
     created
 }
@@ -87246,18 +87264,19 @@ fn enable_coop_objective_route(base: u64, rvas: &RvaTable, handle: i32) {
     if handle == 0 || ctx <= 0x10000 {
         return;
     }
-    // Same verified call the guest mission objective uses: the resource context must be passed,
-    // otherwise the objective flag stays off and no GPS route is built.
-    if rvas.fn_blip_set_objective_direct != 0 {
-        let set_obj: extern "system" fn(i32, u64, u8) =
-            unsafe { std::mem::transmute((base + rvas.fn_blip_set_objective_direct) as usize) };
-        set_obj(handle, ctx, 1);
+    // `set_objective_blip_active` is a script-native wrapper. Calling it with raw
+    // `(handle, ctx, 1)` makes it read `NULL+0x78` and crash with 0xC0000005.
+    // The guest-mission path uses the inner `blip_set_objective_direct` only when
+    // `ctx` is the live resource pointer from `blip_create_resource_direct`.
+    if ctx <= 0x10000 || rvas.fn_blip_set_objective_direct == 0 {
+        return;
     }
-    if rvas.fn_set_objective_blip_active != 0 {
-        let set_active: extern "system" fn(i32, u64, u8) =
-            unsafe { std::mem::transmute((base + rvas.fn_set_objective_blip_active) as usize) };
-        set_active(handle, ctx, 1);
+    if trainer::safe_read::<u64>(ctx as usize).is_none() {
+        return;
     }
+    let set_obj: extern "system" fn(i32, u64, u8) =
+        unsafe { std::mem::transmute((base + rvas.fn_blip_set_objective_direct) as usize) };
+    set_obj(handle, ctx, 1);
 }
 
 #[cfg(feature = "coop")]
