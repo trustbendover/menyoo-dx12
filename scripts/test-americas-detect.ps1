@@ -13,9 +13,17 @@ try {
     $menyooPkg = Join-Path $launcher "menyoo"
     $darner = Join-Path $tmp "darner"
     $larpMods = Join-Path $tmp "larp\mods"
-    foreach ($d in @($vodka, $menyooPkg, $darner, $larpMods)) {
+    $lmb = Join-Path $launcher "sources\lmb\release"
+    $lmbStandalone = Join-Path $tmp "LarpMoreBetter"
+    foreach ($d in @($vodka, $menyooPkg, $darner, $larpMods, $lmb, $lmbStandalone)) {
         New-Item -ItemType Directory -Path $d -Force | Out-Null
     }
+    Set-Content -LiteralPath (Join-Path $lmb "larp.exe") -Value "fake" -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $lmb "larp_runtime.dll") -Value "fake" -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $lmb "lmb.toml") -Value "fake" -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $lmb "larp-launcher.exe") -Value "fake" -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $lmbStandalone "larp-znver5.exe") -Value "fake" -Encoding ASCII
+    Set-Content -LiteralPath (Join-Path $lmbStandalone "larp_runtime.dll") -Value "fake" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $vodka "vodka.exe") -Value "fake" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $darner "darner.exe") -Value "fake" -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $launcher "settings.json") -Value '{"runnersDir":""}' -Encoding ASCII
@@ -27,7 +35,9 @@ try {
 
     $targets = @(Find-AmericasLauncherInstallTargets)
     $dirs = @($targets | ForEach-Object { $_.Dir })
-    $need = @($vodka, $menyooPkg, $darner, $larpMods)
+    if (-not (Test-LmbRunnerDir $lmb)) { throw "LMB release dir was not recognized" }
+    if (-not (Test-AmericasLauncherRunnerDir $lmb)) { throw "LMB release dir was not treated as a runner dir" }
+    $need = @($vodka, $menyooPkg, $darner, $larpMods, $lmb, $lmbStandalone)
     foreach ($n in $need) {
         $full = (Resolve-Path -LiteralPath $n).Path
         if ($dirs -notcontains $full) {
@@ -49,6 +59,8 @@ try {
         (Resolve-Path -LiteralPath $launcher).Path,
         (Resolve-Path -LiteralPath $vodka).Path,
         (Resolve-Path -LiteralPath $darner).Path,
+        (Resolve-Path -LiteralPath $lmb).Path,
+        (Resolve-Path -LiteralPath $lmbStandalone).Path,
         (Resolve-Path -LiteralPath $gameDir).Path
     )
     foreach ($n in $needExclude) {

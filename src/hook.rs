@@ -5524,6 +5524,9 @@ struct CoopPeerLocoEntry {
 }
 
 static COOP_WORLD_SYNC_ENTS: Mutex<Vec<CoopWorldSyncSlot>> = Mutex::new(Vec::new());
+static COOP_PENDING_WORLD_SYNC: Mutex<Option<Vec<crate::coop::WorldSyncEntity>>> = Mutex::new(None);
+static GUEST_MISSION_START_TOASTED: AtomicBool = AtomicBool::new(false);
+static COOP_WEATHER_BLEND: Mutex<(i32, i32, f32)> = Mutex::new((-1, -1, 1.0));
 /// Reusable single-pass per-frame scratch buffer of nearby `(CVehicle*, pos)` entries so
 /// World-Sync collision checks run in O(N) L1-cache math instead of full vehicle pool scans!
 static COOP_WS_VEH_SCAN_SCRATCH: Mutex<Vec<(u64, [f32; 3])>> = Mutex::new(Vec::new());
@@ -11992,7 +11995,8 @@ extern "system" fn menyoo_main_tick_trampoline() {
     }
     let has_coop = crate::coop::is_active()
         || crate::coop::has_pending_despawns()
-        || crate::coop::has_pending_auto_join();
+        || crate::coop::has_pending_auto_join()
+        || crate::coop::has_pending_auto_rejoin();
 
     let mut batch: Vec<MainThreadCmd> = Vec::new();
     if HAS_QUEUED_CMDS.load(Ordering::Acquire)
@@ -31332,6 +31336,57 @@ pub(crate) fn resolve_weather_rain_override_intensity(target_name: Option<&str>)
 /// game's own `SET_WEATHER_TYPE_NOW_PERSIST` at `0x03e95175` with bit 1 CLEAR so `0x01d906e0` runs
 /// its full region VFX / hurricane dust-debris rebuild at `0x01d9081b`!), and sets native rain,
 /// surface road wetness, and standing puddle levels for wet/dry weathers (`@niko.f`).
+/// Steps guest clock toward the host by at most 2 minutes per tick so time-of-day
+/// changes feel continuous instead of snapping.
+pub(crate) fn step_coop_clock_toward(cur_h: i32, cur_m: i32, tgt_h: i32, tgt_m: i32) -> (i32, i32) {
+    let cur = cur_h.rem_euclid(24) * 60 + cur_m.rem_euclid(60);
+    let tgt = tgt_h.rem_euclid(24) * 60 + tgt_m.rem_euclid(60);
+    let mut delta = tgt - cur;
+    if delta > 720 {
+        delta -= 1440;
+    } else if delta < -720 {
+        delta += 1440;
+    }
+    if delta.abs() <= 2 {
+        return (tgt / 60, tgt % 60);
+    }
+    let next = (cur + delta.signum() * 2).rem_euclid(1440);
+    (next / 60, next % 60)
+}
+
+fn apply_coop_weather_smooth(
+    base: u64,
+    rvas: &RvaTable,
+    current_id: i32,
+    target_id: i32,
+    rain_level: f32,
+    dt_s: f32,
+) {
+    if target_id < 0 {
+        return;
+    }
+    let Ok(mut blend) = COOP_WEATHER_BLEND.try_lock() else {
+        if target_id != current_id {
+            apply_force_weather_with_precip(base, rvas, current_id, target_id, 1.0, true);
+        }
+        return;
+    };
+    if blend.1 != target_id {
+        blend.0 = if current_id >= 0 { current_id } else { target_id };
+        blend.1 = target_id;
+        blend.2 = 0.0;
+    }
+    if blend.0 == blend.1 && rain_level <= 0.01 && target_id == current_id {
+        return;
+    }
+    let dt = if dt_s.is_finite() { dt_s.clamp(0.004, 0.1) } else { 1.0 / 60.0 };
+    blend.2 = (blend.2 + dt / 3.0).clamp(0.0, 1.0);
+    apply_force_weather_with_precip(base, rvas, blend.0, blend.1, blend.2.max(rain_level.min(1.0)), true);
+    if blend.2 >= 0.999 {
+        blend.0 = blend.1;
+    }
+}
+
 fn apply_force_weather_with_precip(
     base: u64,
     rvas: &RvaTable,
@@ -54451,8 +54506,19 @@ struct Vec4Aligned([f32; 4]);
 struct WepCompReqBuf([u8; 0x290]);
 
 /// Sets a live map/GPS waypoint & triggers real radar route building via `set_new_waypoint`.
+/// When that RVA is missing, falls back to the native objective blip used by co-op heists and races.
 fn apply_set_new_waypoint(base: u64, rvas: &RvaTable, pos: [f32; 3]) {
-    if rvas.fn_set_new_waypoint == 0 || !pos.iter().all(|v| v.is_finite()) {
+    if !pos.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    if rvas.fn_set_new_waypoint == 0 {
+        #[cfg(feature = "coop")]
+        {
+            if let Ok(mut slot) = COOP_SHARED_OBJECTIVE.lock() {
+                *slot = Some(pos);
+            }
+            place_coop_objective_blip(base, rvas, pos, "Shared Waypoint");
+        }
         return;
     }
     let p1 = Vec4Aligned([pos[0], pos[1], pos[2], 0.0]);
@@ -54468,6 +54534,15 @@ fn apply_set_new_waypoint(base: u64, rvas: &RvaTable, pos: [f32; 3]) {
 /// Clears the active map/GPS waypoint cleanly via verified 0-arg `MAP::SET_WAYPOINT_OFF`
 /// (`fn_set_waypoint_off`, zero scene-load side effects!).
 fn apply_clear_waypoint(base: u64, rvas: &RvaTable) {
+    #[cfg(feature = "coop")]
+    {
+        if let Ok(mut slot) = COOP_SHARED_OBJECTIVE.lock() {
+            *slot = None;
+        }
+        if !COOP_OBJECTIVE_FROM_ACTIVITY.load(Ordering::Acquire) {
+            clear_coop_objective_blip(base, rvas);
+        }
+    }
     if rvas.fn_set_waypoint_off == 0 {
         return;
     }
@@ -81840,6 +81915,29 @@ fn read_veh_damage_snapshot(
     if smoking {
         snap.damage_flags |= crate::coop::VEH_DMG_FLAG_ENGINE_SMOKING;
     }
+    if rvas.fn_get_veh_damage_comp != 0 {
+        let get_vdc: extern "system" fn(u32) -> u64 =
+            unsafe { std::mem::transmute((base + rvas.fn_get_veh_damage_comp) as usize) };
+        let vdc = get_vdc(ent_id);
+        if vdc > 0x10000 {
+            let ehp_cur = trainer::safe_read::<f32>((vdc + 0xa4) as usize).unwrap_or(0.0);
+            let ehp_max = trainer::safe_read::<f32>((vdc + 0xa8) as usize).unwrap_or(0.0);
+            if ehp_max.is_finite() && ehp_max > 1.0 && ehp_cur.is_finite() {
+                snap.engine_hp_pct = ((ehp_cur / ehp_max) * 100.0).clamp(0.0, 100.0).round() as u8;
+            }
+        }
+    }
+    let (body_cur, body_max) = read_entity_health_pair(base, rvas, veh);
+    if body_max.is_finite() && body_max > 1.0 && body_cur.is_finite() {
+        snap.body_hp_pct = ((body_cur / body_max) * 100.0).clamp(0.0, 100.0).round() as u8;
+    }
+    if rvas.fn_veh_has_broken_frag_bits != 0 {
+        let has_broken: extern "system" fn(u32) -> u8 =
+            unsafe { std::mem::transmute((base + rvas.fn_veh_has_broken_frag_bits) as usize) };
+        if has_broken(ent_id) != 0 {
+            snap.windows_broken_mask |= 0x01;
+        }
+    }
     snap
 }
 
@@ -82011,6 +82109,39 @@ fn apply_remote_veh_damage_snapshot(
         }
     } else if prev_fire && !now_fire {
         let _ = stop_entity_fire_safe(base, rvas, veh);
+    }
+
+    // 8. Newly broken windows / glass fragments (rising-edge mask; repair path restores glass).
+    let newly_broken_windows = crate::coop::newly_set_damage_bits(
+        prev_applied.windows_broken_mask,
+        incoming.windows_broken_mask,
+        0xFF,
+    );
+    if newly_broken_windows != 0 {
+        call_damage_proof(base, rvas, veh, false);
+    }
+
+    // 9. Numeric engine / body health (optional trailing EVT_VEH_DAMAGE bytes; 255 = unknown).
+    if incoming.engine_hp_pct <= 100
+        && rvas.fn_get_veh_damage_comp != 0
+        && let Some(ent_id) = trainer::safe_read::<u32>((veh + rvas.ped_entity_id) as usize)
+        && ent_id != 0
+    {
+        let get_vdc: extern "system" fn(u32) -> u64 =
+            unsafe { std::mem::transmute((base + rvas.fn_get_veh_damage_comp) as usize) };
+        let vdc = get_vdc(ent_id);
+        if vdc > 0x10000
+            && let Some(ehp_max) = trainer::safe_read::<f32>((vdc + 0xa8) as usize)
+            && ehp_max.is_finite()
+            && ehp_max > 1.0
+            && let Some(ehp_cur) = trainer::safe_read::<f32>((vdc + 0xa4) as usize)
+            && ehp_cur.is_finite()
+        {
+            let target = ehp_max * (f32::from(incoming.engine_hp_pct) / 100.0);
+            if ehp_cur - target >= 4.0 {
+                let _ = trainer::safe_write::<f32>((vdc + 0xa4) as usize, target.max(-400.0));
+            }
+        }
     }
 
     *prev_applied = incoming.steady_state();
@@ -86565,6 +86696,673 @@ fn apply_coop_summon_all_friends(base: u64, rvas: &RvaTable) {
 
 /// Party Mode 2: starts an Instant Waypoint Street Race (`3... 2... 1... GO!`) to the active Pause Map waypoint.
 /// If no waypoint is set or the active blip is `< 30.0 m` away, projects a clean `250 m` finish line ahead!
+#[cfg(feature = "coop")]
+fn heist_vehicle_hash(base: u64, rvas: &RvaTable, needles: &[&str], fallback: u64) -> u64 {
+    let named = crate::names::find_vehicle_hash_by_keywords(needles);
+    if named != 0 {
+        return named;
+    }
+    let catalog = trainer::scan_live_vehicle_catalog(base, rvas);
+    for needle in needles {
+        if let Some(entry) = catalog.iter().find(|e| {
+            e.model_name.to_ascii_lowercase().contains(needle)
+                || e.name.to_ascii_lowercase().contains(needle)
+        }) {
+            return entry.hash64;
+        }
+    }
+    fallback
+}
+
+#[cfg(feature = "coop")]
+fn heist_ped_hash(keywords: &[&str], fallback: u64) -> u64 {
+    let named = crate::names::find_ped_hash_by_keywords(keywords);
+    if named != 0 { named } else { fallback }
+}
+
+#[cfg(feature = "coop")]
+fn heist_ground_pos(base: u64, rvas: &RvaTable, pos: [f32; 3], clearance: f32) -> [f32; 3] {
+    let ground = trainer::probe_ground_z_near_xy(base, rvas, pos[0], pos[1], pos[2]);
+    let z = if ground.is_finite() { ground + clearance } else { pos[2] };
+    [pos[0], pos[1], z]
+}
+
+#[cfg(feature = "coop")]
+fn heist_log(line: &str) {
+    let stuff = crate::config::resolve_stuff_dir();
+    let _ = std::fs::create_dir_all(&stuff);
+    let path = stuff.join("menyoo_proxy.log");
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{line}");
+        let _ = f.flush();
+    }
+}
+
+#[cfg(feature = "coop")]
+struct HeistSpawnJob {
+    snap: crate::coop::HeistSnapshot,
+    stage: u8,
+    truck: u64,
+    guards: Vec<u64>,
+    last_ped: u64,
+    last_veh: u64,
+    breach_ms: u32,
+    loot_bags: u8,
+    loot_hold_ms: u32,
+    doors_opened: bool,
+    last_spawn_log: String,
+}
+
+#[cfg(feature = "coop")]
+static HEIST_SPAWN_JOB: Mutex<Option<HeistSpawnJob>> = Mutex::new(None);
+
+#[cfg(feature = "coop")]
+fn heist_guard_models() -> [u64; 6] {
+    [
+        heist_ped_hash(&["ie_armcr_m_00", "armored car (m)"], 0x78d1_e25f_1c82_b437),
+        heist_ped_hash(&["ie_armcr_m_01"], 0x1e39_0c80_bff9_6866),
+        heist_ped_hash(&["s_m_x_aa_armoredtruckdriver_00", "armored truck driver"], 0x719b_973e_3c6e_8792),
+        heist_ped_hash(&["s_m_x_aa_securityguardbank_00", "bank security guard"], 0x7a05_60e1_931c_1ece),
+        heist_ped_hash(&["s_m_x_aa_armoredswat_00", "armored swat"], 0xe309_3586_4a8f_db5a),
+        heist_ped_hash(&["ie_senvg_m_00", "security escort"], 0),
+    ]
+}
+
+#[cfg(feature = "coop")]
+fn step_heist_spawn_job(base: u64, rvas: &RvaTable, ptrs: &Mutex<Vec<u64>>) {
+    let Ok(mut slot) = HEIST_SPAWN_JOB.try_lock() else {
+        return;
+    };
+    let Some(job) = slot.as_mut() else {
+        return;
+    };
+    let site = heist_ground_pos(base, rvas, job.snap.target_pos, 1.35);
+    let pending_veh = HAS_PENDING_SPAWN.load(Ordering::Relaxed);
+    let pending_ped = HAS_PENDING_PED.load(Ordering::Relaxed);
+
+    if job.stage == 0 && !pending_veh {
+        let (needles, fallback): (&[&str], u64) = match job.snap.kind {
+            crate::coop::HEIST_KIND_CONVOY => (
+                &["stockade", "interstate"],
+                0xbd61_21ad_5672_9dc4,
+            ),
+            crate::coop::HEIST_KIND_CAR => (&["adder", "zentorno", "t20"], 0),
+            crate::coop::HEIST_KIND_DROP => (&["mule", "burrito", "rumpo"], 0),
+            _ => (&["riot", "guardian"], 0x0bb9_fdef_c4bd_e3db),
+        };
+        let hash = heist_vehicle_hash(base, rvas, needles, fallback);
+        let line = format!(
+            "[Heist/Spawn] vehicle kind={} hash=0x{hash:016X} ground=({:.1},{:.1},{:.1})",
+            job.snap.kind, site[0], site[1], site[2]
+        );
+        if job.last_spawn_log != line {
+            heist_log(&line);
+            job.last_spawn_log = line;
+        }
+        if hash != 0 {
+            start_vehicle_spawn_ex(
+                base,
+                rvas,
+                hash,
+                true,
+                false,
+                Some(VehPostSpawn::ServerPlaced {
+                    pos: site,
+                    heading_deg: 90.0,
+                }),
+            );
+        }
+        job.stage = 1;
+        return;
+    }
+
+    if job.stage == 1 && !pending_veh {
+        let veh = SP_LAST_SPAWNED_VEH_PTR.load(Ordering::Acquire);
+        if veh > 0x10000 && veh != job.last_veh {
+            job.truck = veh;
+            job.last_veh = veh;
+            let _ = teleport_entity_native(base, rvas, veh, site, None, true);
+            place_active_entity_on_ground_native(base, rvas, veh, true);
+            if let Ok(mut list) = ptrs.lock() {
+                list.push(veh);
+            }
+            let line = format!("[Heist/Spawn] truck ptr=0x{veh:X} z={:.2}", site[2]);
+            if job.last_spawn_log != line {
+                heist_log(&line);
+                job.last_spawn_log = line;
+            }
+        }
+        if job.snap.kind == crate::coop::HEIST_KIND_CONVOY {
+            let escort = heist_vehicle_hash(
+                base,
+                rvas,
+                &["guardian", "riot"],
+                0xa3ba_78a1_19b7_3731,
+            );
+            if escort != 0 {
+                let epos = heist_ground_pos(
+                    base,
+                    rvas,
+                    [job.snap.target_pos[0] + 7.0, job.snap.target_pos[1] - 4.0, job.snap.target_pos[2]],
+                    1.35,
+                );
+                start_vehicle_spawn_ex(
+                    base,
+                    rvas,
+                    escort,
+                    true,
+                    false,
+                    Some(VehPostSpawn::ServerPlaced {
+                        pos: epos,
+                        heading_deg: 90.0,
+                    }),
+                );
+            }
+        }
+        job.stage = 2;
+        return;
+    }
+
+    if job.stage == 2 && !pending_veh {
+        let veh = SP_LAST_SPAWNED_VEH_PTR.load(Ordering::Acquire);
+        if veh > 0x10000 && veh != job.truck && veh != job.last_veh {
+            job.last_veh = veh;
+            place_active_entity_on_ground_native(base, rvas, veh, true);
+            if let Ok(mut list) = ptrs.lock() {
+                list.push(veh);
+            }
+        }
+        job.stage = 3;
+        return;
+    }
+
+    if (3..9).contains(&job.stage) && !pending_ped {
+        let spawned = DIAG_LAST_SPAWNED_PED.load(Ordering::Relaxed);
+        if spawned > 0x10000 && spawned != job.last_ped {
+            job.last_ped = spawned;
+            let idx = job.guards.len() as f32;
+            let gpos = heist_ground_pos(
+                base,
+                rvas,
+                [
+                    job.snap.target_pos[0] + 2.4 + idx,
+                    job.snap.target_pos[1] + 2.2,
+                    job.snap.target_pos[2],
+                ],
+                0.9,
+            );
+            let _ = teleport_entity_native(base, rvas, spawned, gpos, None, true);
+            place_active_entity_on_ground_native(base, rvas, spawned, false);
+            if let Some(player) = read_local_ped(base, rvas) {
+                let _ = issue_task_combat_ped(base, rvas, spawned, player);
+            }
+            job.guards.push(spawned);
+            if let Ok(mut list) = ptrs.lock() {
+                list.push(spawned);
+            }
+        }
+        if job.guards.len() < 6 && (job.stage as usize) < 3 + 6 {
+            let models = heist_guard_models();
+            let model = models[(job.stage as usize - 3).min(5)];
+            let weapon = match job.stage {
+                3 | 4 => crate::names::find_weapon_hash_by_keywords(&["carbine", "rifle"]),
+                5 | 6 => crate::names::find_weapon_hash_by_keywords(&["shotgun"]),
+                _ => crate::names::find_weapon_hash_by_keywords(&["pistol"]),
+            };
+            if model != 0 {
+                start_ped_spawn_full(base, rvas, model, 2, weapon, false, false, None, None);
+            }
+            job.stage = job.stage.saturating_add(1);
+            return;
+        }
+        job.stage = 9;
+        let line = format!(
+            "[Heist/Spawn] guards spawned={} truck=0x{:X}",
+            job.guards.len(),
+            job.truck
+        );
+        if job.last_spawn_log != line {
+            heist_log(&line);
+            job.last_spawn_log = line;
+        }
+    }
+
+    if job.stage >= 9 {
+        let mut alive = 0u8;
+        for &ped in &job.guards {
+            let live = trainer::is_entity_live_in_pool(base, rvas, rvas.ped_pool, ped);
+            let hp = read_ped_health(base, rvas, ped).map(|(h, _)| h).unwrap_or(0.0);
+            if live && hp > 1.0 {
+                alive = alive.saturating_add(1);
+                if let Some(player) = read_local_ped(base, rvas) {
+                    let _ = issue_task_combat_ped(base, rvas, ped, player);
+                }
+            }
+        }
+        let total = job.guards.len().min(255) as u8;
+        let local = read_local_ped(base, rvas)
+            .and_then(|p| trainer::read_entity_basis_and_pos(p, rvas).map(|(_, _, _, pos)| pos));
+        let mut breach = job.breach_ms >= 4_000;
+        if let Some(pos) = local {
+            let rear = [
+                job.snap.target_pos[0],
+                job.snap.target_pos[1] - 4.0,
+                job.snap.target_pos[2],
+            ];
+            let near_rear = (pos[0] - rear[0]).hypot(pos[1] - rear[1]) <= 6.0;
+            let in_truck = job.truck > 0x10000 && read_current_vehicle(base, rvas) == Some(job.truck);
+            if near_rear && !in_truck && alive == 0 {
+                job.breach_ms = job.breach_ms.saturating_add(50);
+            }
+            if job.breach_ms >= 4_000 {
+                breach = true;
+                if !job.doors_opened
+                    && job.truck > 0x10000
+                    && rvas.fn_veh_set_door_control != 0
+                    && let Some(h) = get_entity_script_handle(base, rvas, job.truck)
+                {
+                    let f: extern "system" fn(*const trainer::ScriptHandle, i32, u8) = unsafe {
+                        std::mem::transmute((base + rvas.fn_veh_set_door_control) as usize)
+                    };
+                    f(&h, 2, 1);
+                    f(&h, 3, 1);
+                    f(&h, 5, 1);
+                    job.doors_opened = true;
+                }
+            }
+            if breach && near_rear && !in_truck && job.loot_bags < 3 {
+                job.loot_hold_ms = job.loot_hold_ms.saturating_add(50);
+                if job.loot_hold_ms >= 1_500 {
+                    job.loot_bags = job.loot_bags.saturating_add(1);
+                    job.loot_hold_ms = 0;
+                    heist_log(&format!("[Heist/Spawn] loot bag {}/3", job.loot_bags));
+                }
+            }
+        }
+        let loot_secured = job.loot_bags >= 3;
+        crate::coop::publish_heist_world_progress(alive, total, job.loot_bags, breach, loot_secured);
+    }
+}
+
+#[cfg(feature = "coop")]
+fn apply_coop_heist_world(base: u64, rvas: &RvaTable) {
+    static HEIST_PTRS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    if crate::coop::take_heist_cleanup_request() {
+        let ptrs = HEIST_PTRS
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if !ptrs.is_empty() {
+            let local_ped = read_local_ped(base, rvas).unwrap_or(0);
+            despawn_coop_entities(base, rvas, &ptrs, local_ped, 0, &[]);
+        }
+        if let Ok(mut job) = HEIST_SPAWN_JOB.lock() {
+            *job = None;
+        }
+        crate::coop::publish_heist_world_progress(0, 0, 0, false, false);
+    }
+    if let Some(snap) = crate::coop::take_heist_spawn_request() {
+        if let Ok(mut job) = HEIST_SPAWN_JOB.lock() {
+            *job = Some(HeistSpawnJob {
+                snap,
+                stage: 0,
+                truck: 0,
+                guards: Vec::new(),
+                last_ped: DIAG_LAST_SPAWNED_PED.load(Ordering::Relaxed),
+                last_veh: SP_LAST_SPAWNED_VEH_PTR.load(Ordering::Acquire),
+                breach_ms: 0,
+                loot_bags: 0,
+                loot_hold_ms: 0,
+                doors_opened: false,
+                last_spawn_log: String::new(),
+            });
+        }
+        crate::coop::publish_heist_world_progress(0, 0, 0, false, false);
+    }
+    step_heist_spawn_job(base, rvas, &HEIST_PTRS);
+    if let Some((_id, cut)) = crate::coop::take_heist_payout() {
+        let _ = enqueue(MainThreadCmd::AddStoryCash {
+            amount: i64::from(cut),
+            bank: false,
+        });
+    }
+}
+
+#[cfg(feature = "coop")]
+fn apply_coop_event_world(base: u64, rvas: &RvaTable) {
+    static EVENT_PTRS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+    static HOTZONE_SPAWN_LEFT: AtomicU8 = AtomicU8::new(0);
+    static HOTZONE_SPAWN_POS: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+    static HOTZONE_LAST_PED: AtomicU64 = AtomicU64::new(0);
+    if crate::coop::take_event_cleanup_request() {
+        HOTZONE_SPAWN_LEFT.store(0, Ordering::Release);
+        let ptrs = EVENT_PTRS
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if !ptrs.is_empty() {
+            let local_ped = read_local_ped(base, rvas).unwrap_or(0);
+            despawn_coop_entities(base, rvas, &ptrs, local_ped, 0, &[]);
+        }
+    }
+    if let Some(snap) = crate::coop::take_event_spawn_request()
+        && snap.kind == crate::coop::EVENT_KIND_HOTZONE
+    {
+        HOTZONE_SPAWN_LEFT.store(3, Ordering::Release);
+        if let Ok(mut pos) = HOTZONE_SPAWN_POS.lock() {
+            *pos = snap.zone_pos;
+        }
+        HOTZONE_LAST_PED.store(DIAG_LAST_SPAWNED_PED.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    let spawned_now = DIAG_LAST_SPAWNED_PED.load(Ordering::Relaxed);
+    let prev_ped = HOTZONE_LAST_PED.load(Ordering::Relaxed);
+    if spawned_now > 0x10000 && spawned_now != prev_ped {
+        HOTZONE_LAST_PED.store(spawned_now, Ordering::Relaxed);
+        if let Ok(mut ptrs) = EVENT_PTRS.lock()
+            && !ptrs.contains(&spawned_now)
+        {
+            ptrs.push(spawned_now);
+        }
+    }
+    let left = HOTZONE_SPAWN_LEFT.load(Ordering::Acquire);
+    if left > 0 {
+        let guard_hash = DEFAULT_PED_MODEL_HASH.load(Ordering::Relaxed);
+        let zone = HOTZONE_SPAWN_POS.lock().map(|p| *p).unwrap_or([0.0; 3]);
+        if guard_hash != 0 && zone.iter().all(|c| c.is_finite()) {
+            let i = 3u8.saturating_sub(left);
+            let pos = [zone[0] + 3.0 + f32::from(i), zone[1] + 2.0, zone[2]];
+            spooner_spawn_ped_placed(
+                base, rvas, guard_hash, pos, 180.0, true, false, false, false, true, true, 255,
+            );
+            HOTZONE_SPAWN_LEFT.store(left - 1, Ordering::Release);
+        } else {
+            HOTZONE_SPAWN_LEFT.store(0, Ordering::Release);
+        }
+    }
+    if let Some(cut) = crate::coop::take_event_payout()
+        && cut > 0
+    {
+        let _ = enqueue(MainThreadCmd::AddStoryCash {
+            amount: i64::from(cut),
+            bank: false,
+        });
+    }
+    static WANTED_HELD: AtomicBool = AtomicBool::new(false);
+    if crate::coop::event_wanted_live() {
+        apply_set_wanted_level_6star(base, rvas, 5);
+        WANTED_HELD.store(true, Ordering::Relaxed);
+    } else if WANTED_HELD.swap(false, Ordering::Relaxed) {
+        apply_set_wanted_level_6star(base, rvas, 0);
+    }
+}
+
+/// Shared waypoint kept when `set_new_waypoint` is unavailable.
+#[cfg(feature = "coop")]
+static COOP_SHARED_OBJECTIVE: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+#[cfg(feature = "coop")]
+static COOP_OBJECTIVE_FROM_ACTIVITY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "coop")]
+static COOP_OBJ_NAV_BLIP: AtomicI32 = AtomicI32::new(0);
+#[cfg(feature = "coop")]
+static COOP_OBJ_NAV_LAST: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+#[cfg(feature = "coop")]
+static COOP_OBJ_WAYPOINT_OWNED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "coop")]
+static COOP_OBJ_WAYPOINT_POS: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+#[cfg(feature = "coop")]
+static COOP_OBJ_GPS_LOG: Mutex<String> = Mutex::new(String::new());
+#[cfg(feature = "coop")]
+static NAV_RADIUS_BLIP: AtomicI32 = AtomicI32::new(0);
+
+/// Verified prologue of `set_waypoint_inner` (`sub rsp,0x38; vmovsd xmm0,[rdx]`).
+#[cfg(feature = "coop")]
+const SET_WAYPOINT_INNER_PROLOGUE: [u8; 8] = [0x48, 0x83, 0xEC, 0x38, 0xC5, 0xFB, 0x10, 0x02];
+
+#[cfg(feature = "coop")]
+fn heist_gps_log_on_change(line: String) {
+    let changed = COOP_OBJ_GPS_LOG
+        .lock()
+        .map(|mut last| {
+            if *last == line {
+                false
+            } else {
+                *last = line.clone();
+                true
+            }
+        })
+        .unwrap_or(true);
+    if changed {
+        heist_log(&line);
+    }
+}
+
+/// Calls the game waypoint manager setter. Returns true only when the call was issued.
+#[cfg(feature = "coop")]
+fn apply_coop_waypoint_inner(base: u64, rvas: &RvaTable, pos: [f32; 3]) -> bool {
+    if base <= 0x10000
+        || rvas.fn_set_waypoint_inner == 0
+        || rvas.g_waypoint_mgr == 0
+        || !pos.iter().all(|c| c.is_finite())
+    {
+        return false;
+    }
+    let fn_addr = base + rvas.fn_set_waypoint_inner;
+    let Some(prologue) = trainer::safe_read::<[u8; 8]>(fn_addr as usize) else {
+        return false;
+    };
+    if prologue != SET_WAYPOINT_INNER_PROLOGUE {
+        return false;
+    }
+    let Some(mgr) = trainer::safe_read::<u64>((base + rvas.g_waypoint_mgr) as usize) else {
+        return false;
+    };
+    if mgr <= 0x10000 || trainer::safe_read::<u64>(mgr as usize).is_none() {
+        return false;
+    }
+    let xy = [pos[0], pos[1]];
+    // SAFETY: prologue-checked inner ABI `(mgr, const f32* xy, f32 z, extra=0)`.
+    let set_wp: extern "system" fn(u64, *const [f32; 2], f32, u64) =
+        unsafe { std::mem::transmute(fn_addr as usize) };
+    set_wp(mgr, &xy, pos[2], 0);
+    COOP_OBJ_WAYPOINT_OWNED.store(true, Ordering::Release);
+    if let Ok(mut slot) = COOP_OBJ_WAYPOINT_POS.lock() {
+        *slot = pos;
+    }
+    true
+}
+
+#[cfg(feature = "coop")]
+fn coop_waypoint_still_ours(base: u64, rvas: &RvaTable, ours: [f32; 3]) -> bool {
+    if rvas.g_waypoint_mgr == 0 {
+        return read_native_waypoint_coords(base, rvas)
+            .is_some_and(|cur| (cur[0] - ours[0]).hypot(cur[1] - ours[1]) <= 8.0);
+    }
+    let Some(mgr) = trainer::safe_read::<u64>((base + rvas.g_waypoint_mgr) as usize) else {
+        return false;
+    };
+    if mgr <= 0x10000 {
+        return false;
+    }
+    let Some(blip) = trainer::safe_read::<u64>((mgr + 0x08) as usize) else {
+        return false;
+    };
+    if blip <= 0x10000 {
+        return false;
+    }
+    let Some(xy) = trainer::safe_read::<[f32; 2]>((mgr + 0x14) as usize) else {
+        return false;
+    };
+    xy[0].is_finite()
+        && xy[1].is_finite()
+        && (xy[0] - ours[0]).hypot(xy[1] - ours[1]) <= 8.0
+}
+
+/// Clears the GPS route only when it is still the waypoint this activity set.
+#[cfg(feature = "coop")]
+fn clear_coop_waypoint_if_ours(base: u64, rvas: &RvaTable) {
+    if !COOP_OBJ_WAYPOINT_OWNED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let ours = COOP_OBJ_WAYPOINT_POS
+        .lock()
+        .map(|p| *p)
+        .unwrap_or([0.0; 3]);
+    if let Ok(mut slot) = COOP_OBJ_WAYPOINT_POS.lock() {
+        *slot = [0.0; 3];
+    }
+    if !coop_waypoint_still_ours(base, rvas, ours) {
+        return;
+    }
+    if rvas.fn_set_waypoint_off == 0 {
+        return;
+    }
+    let clear_wp: extern "system" fn() =
+        unsafe { std::mem::transmute((base + rvas.fn_set_waypoint_off) as usize) };
+    clear_wp();
+}
+
+/// Creates or moves the native objective blip and sets a real GPS waypoint when the goal moves.
+#[cfg(feature = "coop")]
+fn place_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &str) {
+    crate::coop::set_objective_overlay(Some(pos));
+    if base <= 0x10000 || !pos.iter().all(|c| c.is_finite()) {
+        return;
+    }
+    let mut handle = COOP_OBJ_NAV_BLIP.load(Ordering::Acquire);
+    if handle != 0 && !blip_handle_is_alive_direct(base, rvas, handle) {
+        handle = 0;
+        COOP_OBJ_NAV_BLIP.store(0, Ordering::Release);
+    }
+    let moved = COOP_OBJ_NAV_LAST
+        .try_lock()
+        .map(|last| (last[0] - pos[0]).hypot(last[1] - pos[1]) > 2.0)
+        .unwrap_or(true);
+    if handle != 0 && moved && rvas.fn_set_blip_coords != 0 {
+        let pos4 = Align16F32x4([pos[0], pos[1], pos[2], 0.0]);
+        let set_c: extern "system" fn(i32, *const Align16F32x4) -> u8 =
+            unsafe { std::mem::transmute((base + rvas.fn_set_blip_coords) as usize) };
+        let _ = set_c(handle, &pos4);
+    }
+    let created_now = handle == 0;
+    if created_now {
+        handle = create_coop_objective_blip(base, rvas, pos, name);
+        COOP_OBJ_NAV_BLIP.store(handle, Ordering::Release);
+    }
+    let need_waypoint = moved || created_now;
+    let waypoint_set = if need_waypoint {
+        apply_coop_waypoint_inner(base, rvas, pos)
+    } else {
+        COOP_OBJ_WAYPOINT_OWNED.load(Ordering::Acquire)
+    };
+    if moved || handle != 0 {
+        if let Ok(mut last) = COOP_OBJ_NAV_LAST.try_lock() {
+            *last = pos;
+        }
+    }
+    let waypoint_state = if waypoint_set {
+        "set"
+    } else if rvas.fn_set_waypoint_inner == 0 || rvas.g_waypoint_mgr == 0 {
+        "missing"
+    } else {
+        "failed"
+    };
+    heist_gps_log_on_change(format!(
+        "[Heist/GPS] blip={handle} pos=({:.1},{:.1},{:.1}) waypoint={waypoint_state} inner_rva=0x{:X}",
+        pos[0], pos[1], pos[2], rvas.fn_set_waypoint_inner
+    ));
+}
+
+#[cfg(feature = "coop")]
+fn create_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &str) -> i32 {
+    let style = resolve_valid_blip_style(base, rvas, 0, false);
+    // `set_blip_sprite` takes a sprite hash. Working remote-player blips pass 0 and keep the style default.
+    create_native_blip_direct(base, rvas, style, false, false, pos, 0.0, 0, &[], name)
+}
+
+#[cfg(feature = "coop")]
+fn clear_coop_objective_blip(base: u64, rvas: &RvaTable) {
+    crate::coop::set_objective_overlay(None);
+    let handle = COOP_OBJ_NAV_BLIP.swap(0, Ordering::AcqRel);
+    if let Ok(mut last) = COOP_OBJ_NAV_LAST.try_lock() {
+        *last = [0.0; 3];
+    }
+    if let Ok(mut last) = COOP_OBJ_GPS_LOG.lock() {
+        last.clear();
+    }
+    clear_coop_waypoint_if_ours(base, rvas);
+    if handle != 0 {
+        destroy_native_blip_direct(base, rvas, handle);
+    }
+}
+
+/// Keeps a native GPS route and pause-map / minimap blip on the live heist or race objective.
+/// Re-applies the waypoint only when the goal moves, and clears both on finish, abort, or leave.
+#[cfg(feature = "coop")]
+fn step_coop_objective_nav(base: u64, rvas: &RvaTable) {
+    let activity = crate::coop::heist_nav_goal().or_else(crate::coop::event_nav_goal);
+    let shared = COOP_SHARED_OBJECTIVE.try_lock().ok().and_then(|g| *g);
+    let hotzone = crate::coop::current_event_snapshot();
+    let want_radius = hotzone.kind == crate::coop::EVENT_KIND_HOTZONE
+        && matches!(hotzone.phase, 1 | crate::coop::EVENT_PHASE_LIVE);
+
+    let goal = activity.or(shared).filter(|p| p.iter().all(|c| c.is_finite()) && p[0].hypot(p[1]) > 1.0);
+    let Some(pos) = goal else {
+        if COOP_OBJECTIVE_FROM_ACTIVITY.swap(false, Ordering::AcqRel)
+            || COOP_OBJ_NAV_BLIP.load(Ordering::Acquire) != 0
+            || COOP_OBJ_WAYPOINT_OWNED.load(Ordering::Acquire)
+        {
+            clear_coop_objective_blip(base, rvas);
+        } else {
+            crate::coop::set_objective_overlay(None);
+        }
+        let rh = NAV_RADIUS_BLIP.swap(0, Ordering::AcqRel);
+        if rh != 0 {
+            destroy_native_blip_direct(base, rvas, rh);
+        }
+        return;
+    };
+
+    COOP_OBJECTIVE_FROM_ACTIVITY.store(activity.is_some(), Ordering::Release);
+    let label = if crate::coop::heist_nav_goal().is_some() {
+        "Co-Op Heist"
+    } else if crate::coop::event_nav_goal().is_some() {
+        "Races & Challenges"
+    } else {
+        "Shared Waypoint"
+    };
+    place_coop_objective_blip(base, rvas, pos, label);
+
+    if want_radius {
+        let mut rh = NAV_RADIUS_BLIP.load(Ordering::Acquire);
+        if rh != 0 && !blip_handle_is_alive_direct(base, rvas, rh) {
+            rh = 0;
+            NAV_RADIUS_BLIP.store(0, Ordering::Release);
+        }
+        if rh == 0 {
+            let style = resolve_valid_blip_style(base, rvas, 0, false);
+            let created = create_native_blip_direct(
+                base,
+                rvas,
+                style,
+                false,
+                true,
+                hotzone.zone_pos,
+                28.0,
+                0,
+                &[],
+                "Hot Zone",
+            );
+            NAV_RADIUS_BLIP.store(created, Ordering::Release);
+        }
+    } else {
+        let rh = NAV_RADIUS_BLIP.swap(0, Ordering::AcqRel);
+        if rh != 0 {
+            destroy_native_blip_direct(base, rvas, rh);
+        }
+    }
+}
+
 fn apply_coop_start_street_race(base: u64, rvas: &RvaTable) {
     if !crate::coop::is_active() {
         push_coop_toast(
@@ -91803,7 +92601,10 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     crate::coop::release_local_vehicle_ownership(prev_claimed);
                 }
             }
-            if seat_idx <= 0 && tick % 6 == 0 {
+            let shared_ride = crate::coop::ride_along_peer_id() != 0
+                || crate::coop::status().peer_count > 0 && seat_idx <= 0;
+            let dmg_period = if shared_ride { 3 } else { 6 };
+            if seat_idx <= 0 && tick % dmg_period == 0 {
                 let player_radio = read_local_player_radio_station_hash(base, rvas);
                 let radio_hash = if player_radio != 0 {
                     player_radio
@@ -91811,7 +92612,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     read_veh_radio_station_direct(base, rvas, lv)
                 };
                 crate::coop::report_local_veh_radio(radio_hash);
-                let dmg_snap = read_veh_damage_snapshot(base, rvas, lv, false);
+                let dmg_snap = read_veh_damage_snapshot(base, rvas, lv, true);
                 let _ = crate::coop::submit_local_veh_damage(lv, dmg_snap);
             }
         } else {
@@ -91841,7 +92642,7 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                     })
                     .unwrap_or(0);
                 if nearby_parked_v > 0x10000 {
-                    let dmg_snap = read_veh_damage_snapshot(base, rvas, nearby_parked_v, false);
+                    let dmg_snap = read_veh_damage_snapshot(base, rvas, nearby_parked_v, true);
                     let _ = crate::coop::submit_local_veh_damage(nearby_parked_v, dmg_snap);
                 } else {
                     let _ = crate::coop::submit_local_veh_damage(
@@ -91854,6 +92655,16 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     }
 
     let mut actions = crate::coop::tick_network_and_peers(&local_frame);
+    #[cfg(feature = "coop")]
+    {
+        crate::coop::tick_coop_heist(&local_frame, &mut actions);
+        apply_coop_heist_world(base, rvas);
+        crate::coop::tick_coop_event(&local_frame, &mut actions);
+        apply_coop_event_world(base, rvas);
+        if !is_world_transition_or_loading_live(base, rvas) {
+            step_coop_objective_nav(base, rvas);
+        }
+    }
     #[cfg(feature = "coop")]
     process_coop_save_reload(base, rvas);
     let tick_dt_s = clamp_coop_tick_dt_s(actions.tick_dt_s);
@@ -92042,7 +92853,11 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 }
             }
         }
-        step_coop_native_remote_player_blips(base, rvas, &actions.peers, tick);
+        if crate::coop::should_draw_minimap_blips() {
+            step_coop_native_remote_player_blips(base, rvas, &actions.peers, tick);
+        } else {
+            clear_coop_native_remote_player_blips(base, rvas);
+        }
     }
     let mut local_veh = cur_veh.unwrap_or(0);
     // Co-Op Per-Vehicle Radio Sync (`EVT_VEH_RADIO`): when riding passenger in a remote driver's
@@ -92535,13 +93350,14 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     if let Some(env) = actions.world_env_sync.take() {
         let eh = i32::from(env.hour).rem_euclid(24);
         let em = i32::from(env.minute).rem_euclid(60);
-        if eh != i32::from(hour) || em != i32::from(minute) {
+        let (nh, nm) = step_coop_clock_toward(i32::from(hour), i32::from(minute), eh, em);
+        if nh != i32::from(hour) || nm != i32::from(minute) {
             if rvas.fn_clock_set_time != 0 {
                 let f: extern "system" fn(i32, i32, i32) =
                     unsafe { std::mem::transmute((base + rvas.fn_clock_set_time) as usize) };
-                f(eh, em, 0);
+                f(nh, nm, 0);
             } else {
-                let _ = trainer::direct_set_clock_time(base, rvas, eh, em, 0);
+                let _ = trainer::direct_set_clock_time(base, rvas, nh, nm, 0);
             }
         }
         let _ = trainer::direct_set_clock_paused(base, rvas, env.clock_paused);
@@ -92549,32 +93365,29 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         if SNOW_COVERAGE_ACTIVE.load(Ordering::Relaxed) != env.snow_active {
             apply_snow_coverage(base, rvas, want_snow);
         }
-        if env.weather_id != weather_id || env.rain_level > 0.01 {
-            apply_force_weather_with_precip(
-                base,
-                rvas,
-                env.weather_id,
-                env.weather_id,
-                env.rain_level,
-                true,
-            );
-        }
+        apply_coop_weather_smooth(base, rvas, weather_id, env.weather_id, env.rain_level, actions.tick_dt_s);
     } else {
         if let Some((h, m)) = actions.sync_clock
             && (h.rem_euclid(24) != i32::from(hour) || m.rem_euclid(60) != i32::from(minute))
         {
+            let (nh, nm) = step_coop_clock_toward(
+                i32::from(hour),
+                i32::from(minute),
+                h.rem_euclid(24),
+                m.rem_euclid(60),
+            );
             if rvas.fn_clock_set_time != 0 {
                 let f: extern "system" fn(i32, i32, i32) =
                     unsafe { std::mem::transmute((base + rvas.fn_clock_set_time) as usize) };
-                f(h.rem_euclid(24), m.rem_euclid(60), 0);
+                f(nh, nm, 0);
             } else {
-                let _ = trainer::direct_set_clock_time(base, rvas, h, m, 0);
+                let _ = trainer::direct_set_clock_time(base, rvas, nh, nm, 0);
             }
         }
-        if let Some(wid) = actions.sync_weather
-            && wid != weather_id
-        {
-            apply_force_weather_with_precip(base, rvas, wid, wid, 0.0, true);
+        if let Some(wid) = actions.sync_weather {
+            apply_coop_weather_smooth(base, rvas, weather_id, wid, 0.0, actions.tick_dt_s);
+        } else {
+            apply_coop_weather_smooth(base, rvas, weather_id, weather_id, 0.0, actions.tick_dt_s);
         }
     }
 
@@ -92629,6 +93442,17 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                 );
             }
         }
+    }
+
+    if let Some((from_name, wp)) = actions.shared_waypoint.take()
+        && wp.iter().all(|c| c.is_finite())
+        && wp[0].hypot(wp[1]) > 1.0
+    {
+        apply_set_new_waypoint(base, rvas, wp);
+        push_coop_toast(
+            "Online Co-Op".to_owned(),
+            format!("{from_name} shared a waypoint — GPS updated"),
+        );
     }
 
     // Sync Story Mode Co-Op / Shared Wanted level immediately and update `CACHED_COOP_WANTED`
@@ -96963,10 +97787,20 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
     let now_ws = Instant::now();
     let now_ws_ms32 = hook_monotonic_ms() as u32;
     let max_ws_slots = (max_ws_vehs + max_ws_peds).max(16);
-    if let Some(ents) = actions.world_sync_entities {
+    let pending_ws = COOP_PENDING_WORLD_SYNC
+        .try_lock()
+        .ok()
+        .and_then(|mut g| g.take());
+    if let Some(ents) = actions.world_sync_entities.or(pending_ws) {
         let mut stale_ptrs: Vec<u64> = Vec::new();
         let mut expired_ws_pins: Vec<(bool, u64)> = Vec::new();
-        if let Ok(mut ws) = COOP_WORLD_SYNC_ENTS.try_lock() {
+        let ws_lock = COOP_WORLD_SYNC_ENTS.try_lock();
+        if ws_lock.is_err() {
+            if let Ok(mut pending) = COOP_PENDING_WORLD_SYNC.try_lock() {
+                *pending = Some(ents.clone());
+            }
+        }
+        if let Ok(mut ws) = ws_lock {
             // Pass 1: Update already-tracked slots FIRST (preserving live entities & resetting slots
             // whose `model_hash` changed so Guest respawns the true model!).
             let mut new_incoming: Vec<&crate::coop::WorldSyncEntity> = Vec::new();
@@ -97332,7 +98166,8 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                             && let Some((cur_hp, max_hp)) = read_ped_health(base, rvas, slot.ent_ptr)
                         {
                             let target_hp = max_hp * (f32::from(st.health_pct) / 100.0);
-                            if cur_hp - target_hp >= 5.0 {
+                            let hp_gate = if slot.is_mission { 1.0 } else { 5.0 };
+                            if cur_hp - target_hp >= hp_gate {
                                 let _ = apply_network_damage_to_ped(base, rvas, slot.ent_ptr, cur_hp - target_hp, false);
                                 let post_hp = read_ped_health(base, rvas, slot.ent_ptr)
                                     .map(|(h, _)| h)
@@ -97535,11 +98370,14 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
                         &mut rep_latched,
                         cmd.snap,
                     );
-                    if let Some(e) = vd_map.iter_mut().find(|(id, _, _, _)| *id == cmd.peer_id) {
-                        e.1 = target_veh;
+                    if let Some(e) = vd_map
+                        .iter_mut()
+                        .find(|(id, vp, _, _)| *id == cmd.peer_id && *vp == target_veh)
+                    {
                         e.2 = prev_applied;
                         e.3 = rep_latched;
                     } else {
+                        vd_map.retain(|(id, _, _, _)| *id != cmd.peer_id);
                         vd_map.push((cmd.peer_id, target_veh, prev_applied, rep_latched));
                     }
                 }
@@ -107989,7 +108827,24 @@ fn apply_guest_mission_lifecycle_cmd(
         clear_guest_mission_objects(base, rvas);
         clear_guest_seated_mission_occupants(base, rvas, ped);
         clear_guest_interior_pins(base, rvas);
+        if GUEST_MISSION_START_TOASTED.swap(false, Ordering::AcqRel) {
+            push_coop_toast(
+                "Story Co-Op".to_owned(),
+                "Host mission ended — free roam restored".to_owned(),
+            );
+        }
         return;
+    }
+    if retry_edge {
+        push_coop_toast(
+            "Story Co-Op".to_owned(),
+            "Host retried the checkpoint — catching up".to_owned(),
+        );
+    } else if cmd.active && !GUEST_MISSION_START_TOASTED.swap(true, Ordering::AcqRel) {
+        push_coop_toast(
+            "Story Co-Op".to_owned(),
+            "Host started a mission — follow the objective blip".to_owned(),
+        );
     }
     if retry_edge {
         if let Ok(mut ws) = COOP_WORLD_SYNC_ENTS.try_lock() {
@@ -108104,7 +108959,7 @@ fn uninstall_set_mission_flag_hook() {
 fn step_guest_story_mission_lock(base: u64, rvas: &RvaTable, tick: u64) {
     let is_story_guest = crate::coop::is_active()
         && !crate::coop::is_world_sync_authority()
-        && crate::coop::is_story_coop_mode();
+        && (crate::coop::is_story_coop_mode() || crate::coop::story_sync_enabled());
     if !is_story_guest {
         restore_guest_story_mission_lock(base, rvas);
         return;
@@ -127377,6 +128232,10 @@ mod tests {
 
     #[test]
     fn v432_coop_sync_and_vehicle_crash_guards() {
+        assert_eq!(step_coop_clock_toward(10, 0, 10, 1), (10, 1));
+        assert_eq!(step_coop_clock_toward(10, 0, 12, 0), (10, 2));
+        assert_eq!(step_coop_clock_toward(23, 59, 0, 1), (0, 1));
+
         // 1. 50x duplicate mission object spawn gate (60-tick async locate window, max 2 attempts).
         assert!(!should_spawn_guest_mission_object(0x100_0000, 0, 100, 0)); // already live
         assert!(!should_spawn_guest_mission_object(0, 100, 130, 1)); // within 60-tick window

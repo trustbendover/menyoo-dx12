@@ -138,7 +138,7 @@ function Get-AmericasLauncherSettingsRoots([string]$LauncherRoot) {
         foreach ($prop in @(
             "runnersDir", "runners_dir", "runnersFolder", "RunnersFolder",
             "installDir", "install_dir", "gameDir", "game_dir", "gameFolder",
-            "vodkaDir", "darnerDir", "modsDir"
+            "vodkaDir", "darnerDir", "larpDir", "lmbDir", "modsDir"
         )) {
             $val = $json.$prop
             if ($val -is [string] -and $val.Trim()) {
@@ -162,8 +162,61 @@ function Test-AmericasLauncherRunnerDir([string]$Dir) {
         $darner = (Join-Path $env:LOCALAPPDATA "darner") -replace '/', '\'
         if ($norm.StartsWith($larp, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
         if ($norm.StartsWith($darner, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        if ($norm -match '(?i)\\LarpMoreBetter') { return $true }
+    }
+    if (Test-LmbRunnerDir $full) { return $true }
+    return $false
+}
+
+function Test-LmbRunnerDir([string]$Dir) {
+    $full = Get-MenyooSafeFullPath $Dir
+    if (-not $full -or -not (Test-Path -LiteralPath $full -PathType Container)) { return $false }
+    foreach ($marker in @("larp.exe", "larp-znver5.exe", "larp_runtime.dll", "lmb.toml")) {
+        if (Test-Path -LiteralPath (Join-Path $full $marker)) { return $true }
     }
     return $false
+}
+
+function Find-LmbInstallTargets {
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    $results = New-Object System.Collections.ArrayList
+    $consider = {
+        param([string]$Dir)
+        if (-not (Test-LmbRunnerDir $Dir)) { return }
+        $full = Get-MenyooSafeFullPath $Dir
+        if (-not $full -or -not $seen.Add($full)) { return }
+        [void]$results.Add($full)
+    }
+    $roots = New-Object System.Collections.ArrayList
+    if ($env:LOCALAPPDATA) {
+        [void]$roots.Add($env:LOCALAPPDATA)
+        $launcher = Join-Path $env:LOCALAPPDATA "AmericasLauncher"
+        if (Test-Path -LiteralPath $launcher -PathType Container) { [void]$roots.Add($launcher) }
+    }
+    if ($env:USERPROFILE) { [void]$roots.Add($env:USERPROFILE) }
+    foreach ($root in @($roots)) {
+        if (-not (Test-Path -LiteralPath $root -PathType Container)) { continue }
+        & $consider $root
+        foreach ($child in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+            if ($child.Name -match '(?i)^(larp.*|LarpMoreBetter.*|lmb.*)$' -or $child.Name -eq "AmericasLauncher") {
+                & $consider $child.FullName
+                foreach ($grand in @(Get-ChildItem -LiteralPath $child.FullName -Directory -ErrorAction SilentlyContinue | Select-Object -First 40)) {
+                    & $consider $grand.FullName
+                    foreach ($rel in @("bin", "bins", "release", "target\release")) {
+                        & $consider (Join-Path $grand.FullName $rel)
+                    }
+                }
+            }
+        }
+    }
+    $launcherRoot = Get-AmericasLauncherRoot
+    if ($launcherRoot) {
+        & $consider $launcherRoot
+        foreach ($src in @(Get-ChildItem -LiteralPath $launcherRoot -Directory -Recurse -Depth 4 -ErrorAction SilentlyContinue | Select-Object -First 80)) {
+            & $consider $src.FullName
+        }
+    }
+    return @($results)
 }
 
 function Find-AmericasLauncherInstallTargets {
@@ -233,7 +286,7 @@ function Find-AmericasLauncherInstallTargets {
                 }
             }
         }
-        foreach ($runnerName in @("vodka", "darner", "larp", "gimzzy", "victory")) {
+        foreach ($runnerName in @("vodka", "darner", "larp", "lmb", "LarpMoreBetter", "gimzzy", "victory")) {
             $rdir = Join-Path $root $runnerName
             & $considerExeDir $rdir ("Americas Launcher " + $runnerName) "runner"
             & $considerExeDir (Join-Path $rdir "mods") ("Americas Launcher " + $runnerName + " mods") "mods"
@@ -248,6 +301,9 @@ function Find-AmericasLauncherInstallTargets {
             @{ Dir = (Join-Path $env:LOCALAPPDATA "darner\mods"); Label = "Darner mods" }
         )) {
             & $considerExeDir $pair.Dir $pair.Label "runner-data"
+        }
+        foreach ($lmbDir in @(Find-LmbInstallTargets)) {
+            & $addTarget $lmbDir "LARP More Better" "lmb-runner"
         }
     }
 

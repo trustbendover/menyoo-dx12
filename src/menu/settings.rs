@@ -144,14 +144,14 @@ impl MenyooState {
                         "Free Cam / Spooner Hotkey",
                         det_key_val,
                         Action::RebindFreeCam(9),
-                        "Global key for Classic Spooner / Free Cam (default F9; Bksp or None disables).",
+                        "Global key for Classic Spooner / Free Cam (default F11; Bksp or None disables).",
                         true,
                     ));
                     items.push(
                         MenuItem::option(
                             "Disable Free Cam / Spooner Hotkey",
                             Action::DisableDetachedCamHotkey,
-                            "1-click unbind & save so F9 passes straight to the game or other tools.",
+                            "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.",
                             true,
                         )
                         .with_tag(if self.cfg.detached_cam_hotkey_vk == 0 {
@@ -707,12 +707,12 @@ impl MenyooState {
                 items.push(MenuItem::slider("Move Down (Descend)", row_lbl(5, self.cfg.freecam_down_vk), Action::RebindFreeCam(5), "Press Enter then any key to bind (Esc=Cancel), or Left/Right to cycle", true));
                 items.push(MenuItem::slider("Turbo Boost (4x)", row_lbl(6, self.cfg.freecam_turbo_vk), Action::RebindFreeCam(6), "Hold during FreeCam for 4x speed (Gamepad A always works too)", true));
                 items.push(MenuItem::slider("Slow Precision Key (0.22x)", row_lbl(8, self.cfg.freecam_slow_vk), Action::RebindFreeCam(8), "Hold during Cinematic Free Cam for slow 0.22x dolly movement (default Ctrl).", true));
-                items.push(MenuItem::slider("Free Cam Hotkey", row_lbl(9, self.cfg.detached_cam_hotkey_vk), Action::RebindFreeCam(9), "Global toggle hotkey for Cinematic Free Cam (default F9; Backspace = None).", true));
+                items.push(MenuItem::slider("Free Cam Hotkey", row_lbl(9, self.cfg.detached_cam_hotkey_vk), Action::RebindFreeCam(9), "Global toggle hotkey for Cinematic Free Cam (default F11; Backspace = None).", true));
                 items.push(
                     MenuItem::option(
                         "Disable Free Cam / Spooner Hotkey",
                         Action::DisableDetachedCamHotkey,
-                        "1-click unbind & save so F9 passes straight to the game or other tools.",
+                        "1-click unbind & save so the Spooner hotkey passes straight to the game or other tools.",
                         true,
                     )
                     .with_tag(if self.cfg.detached_cam_hotkey_vk == 0 {

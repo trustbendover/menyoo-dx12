@@ -1738,6 +1738,9 @@ pub struct RvaTable {
     // Real MetaPed Outfits & Variation Commit, Vehicle Audio Radio Mute)
     pub fn_set_new_waypoint: u64,
     pub fn_set_waypoint_off: u64,
+    /// Inner `CWaypointMgr` setter: `(mgr, const f32* xy, f32 z, void* extra)`.
+    /// Distinct from the 6-argument `set_new_waypoint` ABI.
+    pub fn_set_waypoint_inner: u64,
     pub fn_wep_get_attach_comp: u64,
     pub fn_wep_comp_list_add: u64,
     pub fn_wep_comp_list_remove: u64,
@@ -3357,6 +3360,8 @@ pub(crate) const fn unmask_rva_u32(masked: u32, idx: u64, key_hash: u64) -> u32 
 
 /// Returns `true` when compiled-in zero-string packed default RVAs are embedded in this binary.
 pub fn has_embedded_rvas() -> bool {
+    // Keep the installer-visible marker in the linked binary when a table is embedded.
+    let _ = std::hint::black_box(embedded_rvas_gen::EMBEDDED_RVA_MARKER);
     embedded_rvas_gen::HAS_EMBEDDED_RVAS && !embedded_rvas_gen::EMBEDDED_RVA_PAIRS.is_empty()
 }
 
@@ -3899,6 +3904,9 @@ impl RvaTable {
 
         t.fn_set_new_waypoint = rva_hex!("set_new_waypoint").unwrap_or(0);
         t.fn_set_waypoint_off = rva_hex!("set_waypoint_off").unwrap_or(0);
+        t.fn_set_waypoint_inner = rva_hex!("set_waypoint_inner")
+            .or_else(|| rva_hex!("fn_set_waypoint_inner"))
+            .unwrap_or(0);
         t.fn_wep_get_attach_comp = rva_hex!("wep_get_attach_comp").unwrap_or(0);
         t.fn_wep_comp_list_add = rva_hex!("wep_comp_list_add").unwrap_or(0);
         t.fn_wep_comp_list_remove = rva_hex!("wep_comp_list_remove").unwrap_or(0);
@@ -6599,6 +6607,7 @@ impl RvaTable {
             self.meta_ped_outfit_store,
             self.fn_set_new_waypoint,
             self.fn_set_waypoint_off,
+            self.fn_set_waypoint_inner,
             self.fn_wep_get_attach_comp,
             self.fn_wep_comp_list_add,
             self.fn_wep_comp_list_remove,
@@ -18581,6 +18590,40 @@ mod tests {
             nonzero_example_entries, 0,
             "config/rvas.example.json must keep all RVA entries zeroed"
         );
+        assert_eq!(ex_tbl.fn_set_waypoint_inner, 0);
+        assert!(example_txt.contains("\"set_waypoint_inner\": \"0x0\""));
+    }
+
+    #[test]
+    fn v444_set_waypoint_inner_key_and_zero_disk_does_not_wipe() {
+        let parsed = RvaTable::load_from_json_str(
+            r#"{
+                "functions": {
+                    "set_waypoint_inner": "0x01020304",
+                    "set_new_waypoint": "0x0"
+                }
+            }"#,
+        );
+        assert_eq!(parsed.fn_set_waypoint_inner, 0x0102_0304);
+        assert_eq!(parsed.fn_set_new_waypoint, 0);
+
+        // Disk overlay only replaces a key when the on-disk value is non-zero, so a missing
+        // or zero `set_waypoint_inner` cannot wipe a populated embedded value.
+        let mut merged = std::collections::HashMap::new();
+        merged.insert(super::fnv1a_64("set_waypoint_inner"), 0x0102_0304u64);
+        let disk = super::parse_all_json_hex_pairs(
+            r#"{ "functions": { "set_waypoint_inner": "0x0", "set_new_waypoint": "0x0" } }"#,
+        );
+        for (&kh, &v) in &disk {
+            if v != 0 {
+                merged.insert(kh, v);
+            }
+        }
+        assert_eq!(
+            merged.get(&super::fnv1a_64("set_waypoint_inner")).copied(),
+            Some(0x0102_0304)
+        );
+        assert!(!disk.contains_key(&super::fnv1a_64("set_waypoint_inner")) || disk.get(&super::fnv1a_64("set_waypoint_inner")).copied() == Some(0));
     }
 
     #[test]

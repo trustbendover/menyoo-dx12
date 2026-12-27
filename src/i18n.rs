@@ -1257,7 +1257,7 @@ mod tests {
             "Live Co-Op status, Direct P2P / Relay link badge, NAT type & ping!",
             "Auto picks lowest-ping region with automatic Direct P2P hole-punching!",
             "Chugged a Sprunk & topped off your gear. Health & car restored!",
-            "Menyoo DX12 Overlay — Pure-Rust DirectX 12 Mod Menu",
+            "Menyoo VI: Ben Dover Edition — Pure-Rust DirectX 12 Mod Menu",
             "God Mode ON — Native DPF_NotDamagedByAnything + health/armor lock.",
         ];
         for s in cases {

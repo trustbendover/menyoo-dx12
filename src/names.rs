@@ -816,6 +816,50 @@ pub fn peds() -> Vec<(u64, PedNameEntry)> {
     out
 }
 
+/// Returns the first loaded vehicle hash whose display name contains one of `keywords`.
+pub fn find_vehicle_hash_by_keywords(keywords: &[&str]) -> u64 {
+    let guard = global_table().read().unwrap_or_else(|e| e.into_inner());
+    for &kw in keywords {
+        let needle = kw.to_ascii_lowercase();
+        let mut best: Option<u64> = None;
+        for (&h, name) in &guard.vehicles {
+            if h != 0
+                && name.to_ascii_lowercase().contains(&needle)
+                && best.is_none_or(|b| h < b)
+            {
+                best = Some(h);
+            }
+        }
+        if let Some(h) = best {
+            return h;
+        }
+    }
+    0
+}
+
+/// Returns the first loaded ped hash whose model or display name contains one of `keywords`.
+pub fn find_ped_hash_by_keywords(keywords: &[&str]) -> u64 {
+    let guard = global_table().read().unwrap_or_else(|e| e.into_inner());
+    for &kw in keywords {
+        let needle = kw.to_ascii_lowercase();
+        let mut best: Option<u64> = None;
+        for (&h, entry) in &guard.peds {
+            if h == 0 {
+                continue;
+            }
+            let model = entry.model.to_ascii_lowercase();
+            let name = entry.name.to_ascii_lowercase();
+            if (model.contains(&needle) || name.contains(&needle)) && best.is_none_or(|b| h < b) {
+                best = Some(h);
+            }
+        }
+        if let Some(h) = best {
+            return h;
+        }
+    }
+    0
+}
+
 /// Looks up a vehicle display name by its 64-bit model hash.
 pub fn lookup_vehicle(hash64: u64) -> Option<String> {
     if hash64 == 0 {

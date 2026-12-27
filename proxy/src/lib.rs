@@ -740,6 +740,20 @@ fn is_explicit_game_binary_name(exe_path_or_name: &str) -> bool {
         || ends_with_ascii_icase(stem, b"_win64_shipping")
         || ends_with_ascii_icase(stem, b"_dx12")
         || ends_with_ascii_icase(stem, b"-dx12")
+        || is_lmb_native_runner_stem(stem)
+        || eq_ascii_icase(stem, b"vodka")
+        || eq_ascii_icase(stem, b"darner")
+}
+
+/// LMB v0.9+ native title binaries. `larp-launcher` / `larp-convert` are utilities, not the game.
+#[inline]
+fn is_lmb_native_runner_stem(stem: &[u8]) -> bool {
+    eq_ascii_icase(stem, b"larp") || eq_ascii_icase(stem, b"larp-znver5")
+}
+
+#[inline]
+fn is_lmb_utility_stem(stem: &[u8]) -> bool {
+    eq_ascii_icase(stem, b"larp-launcher") || eq_ascii_icase(stem, b"larp-convert")
 }
 
 /// Pure host-process pass-through filter: matches installers/setups/uninstallers/updaters,
@@ -750,7 +764,8 @@ fn should_passthrough_host_exe_name(exe_path_or_name: &str) -> bool {
     let Some(stem) = exe_stem_ascii(exe_path_or_name) else {
         return false;
     };
-    contains_ascii_icase(stem, b"installer")
+    is_lmb_utility_stem(stem)
+        || contains_ascii_icase(stem, b"installer")
         || contains_ascii_icase(stem, b"setup")
         || contains_ascii_icase(stem, b"unins")
         || contains_ascii_icase(stem, b"updater")
@@ -771,6 +786,7 @@ struct HostDirLayoutMarkers {
     has_engines_dir: bool,
     has_electron_asar: bool,
     has_game_root_marker: bool,
+    has_lmb_runtime: bool,
 }
 
 /// Pure combined host pass-through policy: returns `true` when the host executable name itself
@@ -791,7 +807,10 @@ fn should_passthrough_host_exe_with_markers(
     if !has_launcher_marker {
         return false;
     }
-    if markers.has_game_root_marker || is_explicit_game_binary_name(exe_path_or_name) {
+    if markers.has_game_root_marker
+        || markers.has_lmb_runtime
+        || is_explicit_game_binary_name(exe_path_or_name)
+    {
         return false;
     }
     true
@@ -854,12 +873,17 @@ fn detect_host_dir_markers_from_utf16(dir_utf16: &[u16]) -> HostDirLayoutMarkers
     } else {
         false
     };
+    let has_lmb_runtime = stack_file_exists(dir_utf16, b"larp_runtime.dll")
+        || stack_file_exists(dir_utf16, b"lmb.toml")
+        || stack_file_exists(dir_utf16, b"larp.exe")
+        || stack_file_exists(dir_utf16, b"larp-znver5.exe");
     HostDirLayoutMarkers {
         has_webview2_loader,
         has_pyinstaller_internal,
         has_engines_dir,
         has_electron_asar,
         has_game_root_marker,
+        has_lmb_runtime,
     }
 }
 
@@ -876,6 +900,10 @@ fn should_passthrough_host_exe_path(exe_path: &Path) -> bool {
                 || dir.join("appxmanifest.xml").is_file()
                 || dir.join("steam_api64.dll").is_file()
                 || dir.join("EOSSDK-Win64-Shipping.dll").is_file(),
+            has_lmb_runtime: dir.join("larp_runtime.dll").is_file()
+                || dir.join("lmb.toml").is_file()
+                || dir.join("larp.exe").is_file()
+                || dir.join("larp-znver5.exe").is_file(),
         }
     } else {
         HostDirLayoutMarkers::default()
@@ -6623,6 +6651,9 @@ unsafe extern "system" fn hooked_present(
             IN_PRESENT.with(|c| c.set(false));
         }
     }
+    if !was_in && !is_non_presenting {
+        poll_sony_hid_fallback();
+    }
     let hr = unsafe { orig(this, sync_interval, flags) };
     if outcome.matched {
         IN_PRESENT.with(|c| c.set(was_in));
@@ -6696,6 +6727,9 @@ unsafe extern "system" fn hooked_present1(
         if !outcome.matched {
             IN_PRESENT.with(|c| c.set(false));
         }
+    }
+    if !was_in && !is_non_presenting {
+        poll_sony_hid_fallback();
     }
     let hr = unsafe { orig(this, sync_interval, flags, present_params) };
     if outcome.matched {
@@ -9094,6 +9128,262 @@ fn norm_hid_u8_axis(raw: u8, invert: bool) -> f32 {
     }
 }
 
+fn publish_sony_hid_parsed(p: &SonyHidParsed) {
+    menyoo_dx12::note_raw_hid_gamepad_axes(
+        p.mask,
+        p.lt,
+        p.rt,
+        p.lx,
+        p.ly,
+        p.rx,
+        p.ry,
+        menyoo_dx12::PAD_KIND_PLAYSTATION,
+    );
+}
+
+/// Direct DualSense / DualShock 4 poll for hosts such as LMB v0.9 that may not
+/// route pad reads through the XInput / RawInput / HID APIs Menyoo already snoops.
+/// Shared HID opens only; never takes exclusive ownership of the controller.
+fn poll_sony_hid_fallback() {
+    let saved_err = unsafe { GetLastError() };
+    if !menyoo_dx12::config::controller_support_enabled()
+        || is_host_passthrough_mode()
+        || PROXY_DETACHING.load(Ordering::Acquire)
+    {
+        close_sony_hid_fallback_handles();
+        unsafe { SetLastError(saved_err) };
+        return;
+    }
+    poll_sony_hid_fallback_inner();
+    unsafe { SetLastError(saved_err) };
+}
+
+fn close_sony_hid_fallback_handles() {
+    let Some(api) = sony_hid_fallback_api() else {
+        return;
+    };
+    if let Ok(mut slots) = SONY_HID_FALLBACK_HANDLES.try_lock() {
+        for (h, _) in slots.drain(..) {
+            unsafe { (api.close_handle)(h as *mut c_void) };
+        }
+    }
+}
+
+static SONY_HID_FALLBACK_HANDLES: Mutex<Vec<(isize, SonyHidKind)>> = Mutex::new(Vec::new());
+
+/// Effective parser length for a successful `HidD_GetInputReport` into a max-sized buffer.
+/// USB DualSense/DS4 reports are 64 bytes; Bluetooth extended reports are 78.
+fn sony_hid_report_parse_len(report_id: u8, filled_cap: usize) -> usize {
+    match report_id {
+        0x31 | 0x11 => filled_cap.min(78).max(12),
+        _ if filled_cap >= 64 => 64,
+        _ => filled_cap,
+    }
+}
+
+fn poll_sony_hid_fallback_inner() {
+    static LAST_POLL_MS: AtomicU64 = AtomicU64::new(0);
+    static LAST_SCAN_MS: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let last = LAST_POLL_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < 8 {
+        return;
+    }
+    LAST_POLL_MS.store(now, Ordering::Relaxed);
+
+    let Some(api) = sony_hid_fallback_api() else {
+        return;
+    };
+    if now.saturating_sub(LAST_SCAN_MS.load(Ordering::Relaxed)) >= 2_000 {
+        LAST_SCAN_MS.store(now, Ordering::Relaxed);
+        if let Ok(mut slots) = SONY_HID_FALLBACK_HANDLES.try_lock() {
+            for (h, _) in slots.drain(..) {
+                unsafe { (api.close_handle)(h as *mut c_void) };
+            }
+            for path in enumerate_sony_hid_paths(api) {
+                let mut h = unsafe {
+                    (api.create_file)(
+                        path.as_ptr(),
+                        0x8000_0000 | 0x4000_0000,
+                        0x0000_0001 | 0x0000_0002,
+                        std::ptr::null_mut(),
+                        3,
+                        0,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if h.is_null() || h as isize == -1 {
+                    h = unsafe {
+                        (api.create_file)(
+                            path.as_ptr(),
+                            0x8000_0000,
+                            0x0000_0001 | 0x0000_0002,
+                            std::ptr::null_mut(),
+                            3,
+                            0,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                }
+                if h.is_null() || h as isize == -1 {
+                    continue;
+                }
+                let mut attr = HidDAttributes {
+                    size: std::mem::size_of::<HidDAttributes>() as u32,
+                    vendor_id: 0,
+                    product_id: 0,
+                    version_number: 0,
+                };
+                let kind = if unsafe { (api.get_attrs)(h, &mut attr) } != 0 {
+                    classify_sony_vid_pid(u32::from(attr.vendor_id), u32::from(attr.product_id))
+                } else {
+                    SonyHidKind::None
+                };
+                if matches!(kind, SonyHidKind::None) {
+                    unsafe { (api.close_handle)(h) };
+                } else {
+                    slots.push((h as isize, kind));
+                }
+            }
+        }
+    }
+    let Ok(mut slots) = SONY_HID_FALLBACK_HANDLES.try_lock() else {
+        return;
+    };
+    slots.retain(|&(h, kind)| {
+        let mut report = [0u8; 78];
+        report[0] = 0x01;
+        let mut ok = unsafe { (api.get_input)(h as *mut c_void, report.as_mut_ptr(), 64) };
+        let mut filled = 64usize;
+        if ok == 0 {
+            report = [0u8; 78];
+            report[0] = if matches!(kind, SonyHidKind::DualShock4) { 0x11 } else { 0x31 };
+            ok = unsafe { (api.get_input)(h as *mut c_void, report.as_mut_ptr(), 78) };
+            filled = 78;
+        }
+        if ok == 0 {
+            unsafe { (api.close_handle)(h as *mut c_void) };
+            return false;
+        }
+        let parse_len = sony_hid_report_parse_len(report[0], filled);
+        if let Some(parsed) = parse_sony_hid_report(kind, &report[..parse_len]) {
+            note_proxy_controller_detected(parsed.detect_bit);
+            publish_sony_hid_parsed(&parsed);
+        }
+        true
+    });
+}
+
+#[derive(Clone, Copy)]
+struct SonyHidFallbackApi {
+    create_file: unsafe extern "system" fn(*const u16, u32, u32, *mut c_void, u32, u32, *mut c_void) -> *mut c_void,
+    close_handle: unsafe extern "system" fn(*mut c_void) -> i32,
+    get_attrs: unsafe extern "system" fn(*mut c_void, *mut HidDAttributes) -> u8,
+    get_input: unsafe extern "system" fn(*mut c_void, *mut u8, u32) -> u8,
+    get_hid_guid: unsafe extern "system" fn(*mut [u8; 16]),
+    setup_class: unsafe extern "system" fn(*const [u8; 16], *const u16, *mut c_void, u32) -> *mut c_void,
+    enum_iface: unsafe extern "system" fn(*mut c_void, *mut c_void, *const [u8; 16], u32, *mut SpDeviceInterfaceData) -> i32,
+    iface_detail: unsafe extern "system" fn(*mut c_void, *mut SpDeviceInterfaceData, *mut u8, u32, *mut u32, *mut c_void) -> i32,
+    destroy_list: unsafe extern "system" fn(*mut c_void) -> i32,
+}
+
+#[repr(C)]
+struct SpDeviceInterfaceData {
+    cb_size: u32,
+    guid: [u8; 16],
+    flags: u32,
+    reserved: usize,
+}
+
+fn sony_hid_fallback_api() -> Option<SonyHidFallbackApi> {
+    static API: OnceLock<Option<SonyHidFallbackApi>> = OnceLock::new();
+    *API.get_or_init(|| unsafe {
+        let k32 = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
+        let hid = LoadLibraryW(
+            [b'h' as u16, b'i' as u16, b'd' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0].as_ptr(),
+        );
+        let setup = LoadLibraryW(
+            [
+                b's' as u16, b'e' as u16, b't' as u16, b'u' as u16, b'p' as u16, b'a' as u16, b'p' as u16,
+                b'i' as u16, b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+            ]
+            .as_ptr(),
+        );
+        if k32.is_null() || hid.is_null() || setup.is_null() {
+            return None;
+        }
+        Some(SonyHidFallbackApi {
+            create_file: std::mem::transmute(GetProcAddress(k32, b"CreateFileW\0".as_ptr())?),
+            close_handle: std::mem::transmute(GetProcAddress(k32, b"CloseHandle\0".as_ptr())?),
+            get_attrs: std::mem::transmute(GetProcAddress(hid, b"HidD_GetAttributes\0".as_ptr())?),
+            get_input: std::mem::transmute(GetProcAddress(hid, b"HidD_GetInputReport\0".as_ptr())?),
+            get_hid_guid: std::mem::transmute(GetProcAddress(hid, b"HidD_GetHidGuid\0".as_ptr())?),
+            setup_class: std::mem::transmute(GetProcAddress(setup, b"SetupDiGetClassDevsW\0".as_ptr())?),
+            enum_iface: std::mem::transmute(GetProcAddress(setup, b"SetupDiEnumDeviceInterfaces\0".as_ptr())?),
+            iface_detail: std::mem::transmute(GetProcAddress(setup, b"SetupDiGetDeviceInterfaceDetailW\0".as_ptr())?),
+            destroy_list: std::mem::transmute(GetProcAddress(setup, b"SetupDiDestroyDeviceInfoList\0".as_ptr())?),
+        })
+    })
+}
+
+fn enumerate_sony_hid_paths(api: SonyHidFallbackApi) -> Vec<Vec<u16>> {
+    let mut guid = [0u8; 16];
+    unsafe { (api.get_hid_guid)(&mut guid) };
+    let set = unsafe { (api.setup_class)(&guid, std::ptr::null(), std::ptr::null_mut(), 0x12) };
+    if set.is_null() || set as isize == -1 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for index in 0..32u32 {
+        let mut iface = SpDeviceInterfaceData {
+            cb_size: std::mem::size_of::<SpDeviceInterfaceData>() as u32,
+            guid: [0; 16],
+            flags: 0,
+            reserved: 0,
+        };
+        if unsafe { (api.enum_iface)(set, std::ptr::null_mut(), &guid, index, &mut iface) } == 0 {
+            break;
+        }
+        let mut needed = 0u32;
+        let _ = unsafe {
+            (api.iface_detail)(set, &mut iface, std::ptr::null_mut(), 0, &mut needed, std::ptr::null_mut())
+        };
+        if needed < 8 || needed > 1024 {
+            continue;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let cb = if cfg!(target_pointer_width = "64") { 8u32 } else { 6u32 };
+        buf[..4].copy_from_slice(&cb.to_le_bytes());
+        if unsafe {
+            (api.iface_detail)(
+                set,
+                &mut iface,
+                buf.as_mut_ptr(),
+                needed,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } == 0
+        {
+            continue;
+        }
+        let path_u16 = unsafe {
+            std::slice::from_raw_parts(buf.as_ptr().add(4) as *const u16, (buf.len() - 4) / 2)
+        };
+        let mut wide: Vec<u16> = path_u16.iter().copied().take_while(|c| *c != 0).collect();
+        wide.push(0);
+        let lower = String::from_utf16_lossy(&wide).to_ascii_lowercase();
+        if lower.contains("vid_054c") {
+            out.push(wide);
+        }
+    }
+    unsafe { (api.destroy_list)(set) };
+    out
+}
+
 struct SonyHidParsed {
     mask: u32,
     lt: u8,
@@ -9632,16 +9922,7 @@ fn filter_sony_hid_report_in_place(kind: SonyHidKind, rep: &mut [u8]) {
         return;
     };
     note_proxy_controller_detected(p.detect_bit);
-    menyoo_dx12::note_raw_hid_gamepad_axes(
-        p.mask,
-        p.lt,
-        p.rt,
-        p.lx,
-        p.ly,
-        p.rx,
-        p.ry,
-        menyoo_dx12::PAD_KIND_PLAYSTATION,
-    );
+    publish_sony_hid_parsed(&p);
     let mut mutated = false;
     let mut set_byte = |buf: &mut [u8], idx: usize, val: u8| {
         if buf[idx] != val {
@@ -21527,6 +21808,8 @@ mod tests {
             "cefclient.exe",
             "CefSharp.BrowserSubprocess.exe",
             "Launcher.exe",
+            "larp-launcher.exe",
+            "larp-convert.exe",
             "DesktopLauncher.exe",
             "MyMod_Launcher64.exe",
             "python.exe",
@@ -21549,6 +21832,11 @@ mod tests {
             "dx12_runner.exe",
             "game_master.exe",
             "GameTitle-Win64-Shipping.exe",
+            "larp.exe",
+            "larp-znver5.exe",
+            "vodka.exe",
+            "darner.exe",
+            "game_scarlett_master.exe",
             "CustomHostApp.exe",
             "PythonQuest.exe",
             r"D:\FrontEnd\engines\alpha\bin\runner.exe",
@@ -21643,6 +21931,22 @@ mod tests {
             "real game dir with steam_api64.dll must still hook even with WebView2Loader.dll"
         );
         assert!(!eval_stack_probe(&generic_game_exe));
+
+        // 3g. LMB v0.9 native runner beside launcher markers must still initialize Menyoo.
+        let lmb_root = root.join("lmb_v090");
+        std::fs::create_dir_all(lmb_root.join("_internal")).unwrap();
+        std::fs::write(lmb_root.join("WebView2Loader.dll"), b"stub").unwrap();
+        std::fs::write(lmb_root.join("larp_runtime.dll"), b"stub").unwrap();
+        std::fs::write(lmb_root.join("lmb.toml"), b"stub").unwrap();
+        let larp_exe = lmb_root.join("larp.exe");
+        let larp_zn = lmb_root.join("larp-znver5.exe");
+        let larp_launcher = lmb_root.join("larp-launcher.exe");
+        let larp_convert = lmb_root.join("larp-convert.exe");
+        assert!(!should_passthrough_host_exe_path(&larp_exe), "larp.exe must initialize Menyoo");
+        assert!(!eval_stack_probe(&larp_exe));
+        assert!(!should_passthrough_host_exe_path(&larp_zn), "larp-znver5.exe must initialize Menyoo");
+        assert!(should_passthrough_host_exe_path(&larp_launcher), "larp-launcher.exe must pass through");
+        assert!(should_passthrough_host_exe_path(&larp_convert), "larp-convert.exe must pass through");
 
         let launcher_in_game_dir = game_root.join("MyTitleLauncher.exe");
         assert!(
@@ -21770,5 +22074,13 @@ mod tests {
         menyoo_dx12::menu::BRIDGE.menu_open.store(prev_open, Ordering::Relaxed);
         clear_all_swallowed_input_bitmaps();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sony_hid_fallback_keeps_usb_reports_at_64_bytes() {
+        assert_eq!(sony_hid_report_parse_len(0x01, 78), 64);
+        assert_eq!(sony_hid_report_parse_len(0x01, 64), 64);
+        assert_eq!(sony_hid_report_parse_len(0x31, 78), 78);
+        assert_eq!(sony_hid_report_parse_len(0x11, 78), 78);
     }
 }

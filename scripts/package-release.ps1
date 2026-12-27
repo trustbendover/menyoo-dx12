@@ -4,7 +4,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "v4.3.2",
+    [string]$Version = "v4.4.4",
     [string]$OutDir = "",
     [string]$RvasPath = "",
     [string]$NamesPath = "",
@@ -288,6 +288,18 @@ SECURITY NOTE: Only load plugin DLLs from authors you trust -- native DLLs run i
 Copy-Item "$RepoRoot\Install-Menyoo.cmd"               "$stage\Install-Menyoo.cmd" -Force
 Copy-Item "$RepoRoot\scripts\Update-Menyoo.cmd"        "$stage\Update-Menyoo.cmd" -Force
 Copy-Item "$RepoRoot\scripts\Update-Menyoo.cmd"        "$stage\scripts\Update-Menyoo.cmd" -Force
+foreach ($updaterCopy in @("$stage\Update-Menyoo.cmd", "$stage\scripts\Update-Menyoo.cmd")) {
+    $updaterText = Get-Content -LiteralPath $updaterCopy -Raw
+    if ($updaterText -notmatch 'trustbendover/menyoo-dx12/releases/latest') {
+        throw "Packaged updater '$updaterCopy' does not fetch trustbendover/menyoo-dx12 releases."
+    }
+    if ($updaterText -match 'joeplenty/menyoo-dx12') {
+        throw "Packaged updater '$updaterCopy' still points at joeplenty/menyoo-dx12."
+    }
+    if ($updaterText -notmatch '###MENYOO_UPDATER###') {
+        throw "Packaged updater '$updaterCopy' is not the self-contained updater."
+    }
+}
 @"
 @echo off
 title Menyoo DX12 - Universal Uninstaller

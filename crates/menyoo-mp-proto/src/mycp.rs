@@ -266,6 +266,8 @@ pub const MISSION_VEH_CLAIM_RELEASE: i8 = -2;
 pub const EVT_WORLD_VEH_DAMAGE: u8 = 28;
 /// `v4.2.6` Direct LAN Host -> Peer kick/ban notification (`5` B payload: `target_peer_id: u32, banned: u8`).
 pub const EVT_PEER_KICKED: u8 = 29;
+/// Share a pause-map waypoint with lobby peers (`12` B payload: `f32 x/y/z`).
+pub const EVT_SHARE_WAYPOINT: u8 = 30;
 
 /// Maximum UTF-8 byte lengths for `EVT_SERVER_NOTIFY` toast fields (`1 + 48 + 1 + 160 = 210 <= 255` B).
 pub const MAX_SERVER_NOTIFY_TITLE_BYTES: usize = 48;
@@ -401,6 +403,14 @@ pub const STORY_SCRIPT_CAM_FALLBACK: u8 = 15;
 pub const STORY_WORLD_ENV_SYNC: u8 = 16;
 /// `v4.3.0` Host -> Guest seated mission NPC occupant mapping (ped <-> vehicle seat).
 pub const STORY_SEATED_OCCUPANTS: u8 = 17;
+/// Host-authoritative Co-Op Heist state snapshot (`STORY_HEIST_STATE = 18`).
+pub const STORY_HEIST_STATE: u8 = 18;
+/// Host-authoritative freemode race / challenge snapshot (`STORY_FREEMODE_EVENT = 19`).
+pub const STORY_FREEMODE_EVENT: u8 = 19;
+pub const FREEMODE_MAX_CHECKPOINTS: usize = 8;
+pub const FREEMODE_MAX_STANDINGS: usize = 8;
+/// Maximum participant peer ids carried in one heist snapshot.
+pub const HEIST_MAX_PARTICIPANTS: usize = 8;
 
 // `v4.3.0` Reserved Story Mission WorldSync & replication caps (every packet strictly `<= 1160 B`).
 pub const STORY_MISSION_MIN_PED_CAP: usize = 40;
@@ -872,6 +882,8 @@ pub enum CoopEventKind {
         lights_state_mask: u8,
         tire_burst_mask: u8,
         damage_flags: u8,
+        engine_hp_pct: u8,
+        body_hp_pct: u8,
     },
     /// `v4.1.5` Driver-Is-Always-Owner vehicle network-ID claim / release (`19` B payload).
     VehOwnership {
@@ -929,10 +941,14 @@ pub enum CoopEventKind {
         target_peer_id: u32,
         banned: bool,
     },
+    /// Share a map waypoint so friends can set the same GPS pin.
+    ShareWaypoint {
+        pos: [f32; 3],
+    },
 }
 
 /// Compact, copyable `v4.1.5` vehicle destruction/lights/fire/repair state matching `EVT_VEH_DAMAGE = 17`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VehDamageSnapshot {
     pub doors_broken_mask: u8,
     pub doors_open_mask: u8,
@@ -940,6 +956,25 @@ pub struct VehDamageSnapshot {
     pub lights_state_mask: u8,
     pub tire_burst_mask: u8,
     pub damage_flags: u8,
+    /// Engine health percent (`0..=100`). `255` = unknown / legacy packet.
+    pub engine_hp_pct: u8,
+    /// Body health percent (`0..=100`). `255` = unknown / legacy packet.
+    pub body_hp_pct: u8,
+}
+
+impl Default for VehDamageSnapshot {
+    fn default() -> Self {
+        Self {
+            doors_broken_mask: 0,
+            doors_open_mask: 0,
+            windows_broken_mask: 0,
+            lights_state_mask: 0,
+            tire_burst_mask: 0,
+            damage_flags: 0,
+            engine_hp_pct: 255,
+            body_hp_pct: 255,
+        }
+    }
 }
 
 impl VehDamageSnapshot {
@@ -954,6 +989,8 @@ impl VehDamageSnapshot {
             || (self.damage_flags
                 & (VEH_DMG_FLAG_ON_FIRE | VEH_DMG_FLAG_WRECKED | VEH_DMG_FLAG_ENGINE_SMOKING))
                 != 0
+            || (self.engine_hp_pct <= 100 && self.engine_hp_pct < 98)
+            || (self.body_hp_pct <= 100 && self.body_hp_pct < 98)
     }
 
     /// Returns a normalized comparison key ignoring the transient `VEH_DMG_FLAG_REPAIRED` pulse bit.
@@ -966,6 +1003,8 @@ impl VehDamageSnapshot {
             lights_state_mask: self.lights_state_mask,
             tire_burst_mask: self.tire_burst_mask,
             damage_flags: self.damage_flags & !VEH_DMG_FLAG_REPAIRED,
+            engine_hp_pct: self.engine_hp_pct,
+            body_hp_pct: self.body_hp_pct,
         }
     }
 }
@@ -1179,6 +1218,8 @@ impl CoopEvent {
                 lights_state_mask,
                 tire_burst_mask,
                 damage_flags,
+                engine_hp_pct,
+                body_hp_pct,
             } => {
                 w.patch_u8(6, EVT_VEH_DAMAGE);
                 w.write_u32(*net_ent_id);
@@ -1188,6 +1229,8 @@ impl CoopEvent {
                 w.write_u8(*lights_state_mask);
                 w.write_u8(*tire_burst_mask);
                 w.write_u8(*damage_flags);
+                w.write_u8(*engine_hp_pct);
+                w.write_u8(*body_hp_pct);
             }
             CoopEventKind::VehOwnership {
                 veh_net_id,
@@ -1283,6 +1326,10 @@ impl CoopEvent {
                 w.patch_u8(6, EVT_PEER_KICKED);
                 w.write_u32(*target_peer_id);
                 w.write_u8(u8::from(*banned));
+            }
+            CoopEventKind::ShareWaypoint { pos } => {
+                w.patch_u8(6, EVT_SHARE_WAYPOINT);
+                w.write_f32x3(*pos);
             }
         }
         let plen = w.len().saturating_sub(12).min(255) as u8;
@@ -1667,6 +1714,8 @@ impl CoopEvent {
                 let lights_state_mask = r.read_u8()?;
                 let tire_burst_mask = r.read_u8()?;
                 let damage_flags = r.read_u8()?;
+                let engine_hp_pct = r.read_u8().unwrap_or(255);
+                let body_hp_pct = r.read_u8().unwrap_or(255);
                 CoopEventKind::VehDamage {
                     net_ent_id,
                     doors_broken_mask,
@@ -1675,6 +1724,8 @@ impl CoopEvent {
                     lights_state_mask,
                     tire_burst_mask,
                     damage_flags,
+                    engine_hp_pct,
+                    body_hp_pct,
                 }
             }
             EVT_VEH_OWNERSHIP => {
@@ -1793,6 +1844,13 @@ impl CoopEvent {
                     target_peer_id,
                     banned,
                 }
+            }
+            EVT_SHARE_WAYPOINT => {
+                let pos = r.read_f32x3()?;
+                if !is_valid_pos3(pos) {
+                    return None;
+                }
+                CoopEventKind::ShareWaypoint { pos }
             }
             _ => return None,
         };
@@ -2794,6 +2852,41 @@ pub enum StorySyncMsg {
         seq: u32,
         occupants: Vec<WorldSyncSeatedOccupant>,
     },
+    /// Host -> Guest Co-Op Heist state machine snapshot.
+    HeistState {
+        heist_id: u32,
+        kind: u8,
+        phase: u8,
+        progress_pct: u8,
+        flags: u8,
+        veh_health_pct: u8,
+        participant_count: u8,
+        timer_ms: u32,
+        loot_value: u32,
+        cut_value: u32,
+        clear_time_ms: u32,
+        target_pos: [f32; 3],
+        dropoff_pos: [f32; 3],
+        participants: [u32; HEIST_MAX_PARTICIPANTS],
+    },
+    /// Host -> Guest freemode race and challenge snapshot.
+    FreemodeEvent {
+        event_id: u32,
+        kind: u8,
+        phase: u8,
+        flags: u8,
+        checkpoint_count: u8,
+        standing_count: u8,
+        timer_ms: u32,
+        countdown_ms: u32,
+        pot: u32,
+        winner_cut: u32,
+        participant_cut: u32,
+        zone_pos: [f32; 3],
+        checkpoints: [[f32; 3]; FREEMODE_MAX_CHECKPOINTS],
+        standing_ids: [u32; FREEMODE_MAX_STANDINGS],
+        standing_scores: [u32; FREEMODE_MAX_STANDINGS],
+    },
 }
 
 /// Story Mode Co-Op packet (`PKT_STORY_SYNC` = 7).
@@ -3105,6 +3198,89 @@ impl StorySyncPacket {
                     0.0
                 };
                 w.write_f32(rain);
+            }
+            StorySyncMsg::HeistState {
+                heist_id,
+                kind,
+                phase,
+                progress_pct,
+                flags,
+                veh_health_pct,
+                participant_count,
+                timer_ms,
+                loot_value,
+                cut_value,
+                clear_time_ms,
+                target_pos,
+                dropoff_pos,
+                participants,
+            } => {
+                w.patch_u8(6, STORY_HEIST_STATE);
+                w.write_u32(*heist_id);
+                w.write_u8(*kind);
+                w.write_u8(*phase);
+                w.write_u8(*progress_pct);
+                w.write_u8(*flags);
+                w.write_u8(*veh_health_pct);
+                let count = (*participant_count).min(HEIST_MAX_PARTICIPANTS as u8);
+                w.write_u8(count);
+                w.write_u32(*timer_ms);
+                w.write_u32(*loot_value);
+                w.write_u32(*cut_value);
+                w.write_u32(*clear_time_ms);
+                w.write_f32(target_pos[0]);
+                w.write_f32(target_pos[1]);
+                w.write_f32(target_pos[2]);
+                w.write_f32(dropoff_pos[0]);
+                w.write_f32(dropoff_pos[1]);
+                w.write_f32(dropoff_pos[2]);
+                for pid in participants.iter().take(usize::from(count)) {
+                    w.write_u32(*pid);
+                }
+            }
+            StorySyncMsg::FreemodeEvent {
+                event_id,
+                kind,
+                phase,
+                flags,
+                checkpoint_count,
+                standing_count,
+                timer_ms,
+                countdown_ms,
+                pot,
+                winner_cut,
+                participant_cut,
+                zone_pos,
+                checkpoints,
+                standing_ids,
+                standing_scores,
+            } => {
+                w.patch_u8(6, STORY_FREEMODE_EVENT);
+                w.write_u32(*event_id);
+                w.write_u8(*kind);
+                w.write_u8(*phase);
+                w.write_u8(*flags);
+                let cp_count = (*checkpoint_count).min(FREEMODE_MAX_CHECKPOINTS as u8);
+                let st_count = (*standing_count).min(FREEMODE_MAX_STANDINGS as u8);
+                w.write_u8(cp_count);
+                w.write_u8(st_count);
+                w.write_u32(*timer_ms);
+                w.write_u32(*countdown_ms);
+                w.write_u32(*pot);
+                w.write_u32(*winner_cut);
+                w.write_u32(*participant_cut);
+                w.write_f32(zone_pos[0]);
+                w.write_f32(zone_pos[1]);
+                w.write_f32(zone_pos[2]);
+                for cp in checkpoints.iter().take(usize::from(cp_count)) {
+                    w.write_f32(cp[0]);
+                    w.write_f32(cp[1]);
+                    w.write_f32(cp[2]);
+                }
+                for i in 0..usize::from(st_count) {
+                    w.write_u32(standing_ids[i]);
+                    w.write_u32(standing_scores[i]);
+                }
             }
             StorySyncMsg::SeatedMissionOccupants { seq, occupants } => {
                 w.patch_u8(6, STORY_SEATED_OCCUPANTS);
@@ -3486,6 +3662,91 @@ impl StorySyncPacket {
                     snow_active,
                     clock_paused,
                     rain_level,
+                }
+            }
+            STORY_HEIST_STATE => {
+                let heist_id = r.read_u32()?;
+                let kind = r.read_u8()?;
+                let phase = r.read_u8()?;
+                let progress_pct = r.read_u8()?.min(100);
+                let flags = r.read_u8()?;
+                let veh_health_pct = r.read_u8()?.min(100);
+                let participant_count = r.read_u8()?.min(HEIST_MAX_PARTICIPANTS as u8);
+                let timer_ms = r.read_u32()?;
+                let loot_value = r.read_u32()?;
+                let cut_value = r.read_u32()?;
+                let clear_time_ms = r.read_u32()?;
+                let target_pos = r.read_f32x3()?;
+                let dropoff_pos = r.read_f32x3()?;
+                if !is_valid_pos3(target_pos) || !is_valid_pos3(dropoff_pos) {
+                    return None;
+                }
+                let mut participants = [0u32; HEIST_MAX_PARTICIPANTS];
+                for slot in participants.iter_mut().take(usize::from(participant_count)) {
+                    *slot = r.read_u32()?;
+                }
+                StorySyncMsg::HeistState {
+                    heist_id,
+                    kind,
+                    phase,
+                    progress_pct,
+                    flags,
+                    veh_health_pct,
+                    participant_count,
+                    timer_ms,
+                    loot_value,
+                    cut_value,
+                    clear_time_ms,
+                    target_pos,
+                    dropoff_pos,
+                    participants,
+                }
+            }
+            STORY_FREEMODE_EVENT => {
+                let event_id = r.read_u32()?;
+                let kind = r.read_u8()?;
+                let phase = r.read_u8()?;
+                let flags = r.read_u8()?;
+                let checkpoint_count = r.read_u8()?.min(FREEMODE_MAX_CHECKPOINTS as u8);
+                let standing_count = r.read_u8()?.min(FREEMODE_MAX_STANDINGS as u8);
+                let timer_ms = r.read_u32()?;
+                let countdown_ms = r.read_u32()?;
+                let pot = r.read_u32()?;
+                let winner_cut = r.read_u32()?;
+                let participant_cut = r.read_u32()?;
+                let zone_pos = r.read_f32x3()?;
+                if !is_valid_pos3(zone_pos) {
+                    return None;
+                }
+                let mut checkpoints = [[0.0f32; 3]; FREEMODE_MAX_CHECKPOINTS];
+                for cp in checkpoints.iter_mut().take(usize::from(checkpoint_count)) {
+                    *cp = r.read_f32x3()?;
+                    if !is_valid_pos3(*cp) {
+                        return None;
+                    }
+                }
+                let mut standing_ids = [0u32; FREEMODE_MAX_STANDINGS];
+                let mut standing_scores = [0u32; FREEMODE_MAX_STANDINGS];
+                for i in 0..usize::from(standing_count) {
+                    standing_ids[i] = r.read_u32()?;
+                    standing_scores[i] = r.read_u32()?;
+                }
+                StorySyncMsg::FreemodeEvent {
+                    event_id,
+                    kind,
+                    phase,
+                    flags,
+                    checkpoint_count,
+                    standing_count,
+                    timer_ms,
+                    countdown_ms,
+                    pot,
+                    winner_cut,
+                    participant_cut,
+                    zone_pos,
+                    checkpoints,
+                    standing_ids,
+                    standing_scores,
                 }
             }
             STORY_SEATED_OCCUPANTS => {
@@ -4425,5 +4686,78 @@ mod tests {
         let fire_s = score_world_sync_ped_priority(25.0, WS_PED_FLAG_MISSION | WS_PED_FLAG_FIRING, 0, 100);
         assert_eq!(ally_s - base_s, 4_000);
         assert_eq!(fire_s - base_s, 1_500);
+    }
+
+    #[test]
+    fn heist_state_story_sync_roundtrip() {
+        let mut participants = [0u32; HEIST_MAX_PARTICIPANTS];
+        participants[0] = 11;
+        participants[1] = 22;
+        let pkt = StorySyncPacket {
+            peer_id: 9,
+            seq: 4,
+            flags: 0,
+            msg: StorySyncMsg::HeistState {
+                heist_id: 77,
+                kind: 2,
+                phase: 4,
+                progress_pct: 100,
+                flags: 1,
+                veh_health_pct: 86,
+                participant_count: 2,
+                timer_ms: 45_000,
+                loot_value: 120_000,
+                cut_value: 60_000,
+                clear_time_ms: 180_000,
+                target_pos: [120.0, -340.0, 28.0],
+                dropoff_pos: [800.0, 200.0, 32.0],
+                participants,
+            },
+        };
+        let raw = pkt.encode();
+        assert!(raw.len() <= MAX_UDP_PAYLOAD);
+        assert_eq!(StorySyncPacket::decode(&raw), Some(pkt));
+    }
+
+    #[test]
+    fn freemode_event_story_sync_roundtrip_and_rejects_bad_checkpoint() {
+        let mut checkpoints = [[0.0f32; 3]; FREEMODE_MAX_CHECKPOINTS];
+        checkpoints[0] = [10.0, 20.0, 30.0];
+        checkpoints[1] = [40.0, 50.0, 30.0];
+        let mut standing_ids = [0u32; FREEMODE_MAX_STANDINGS];
+        let mut standing_scores = [0u32; FREEMODE_MAX_STANDINGS];
+        standing_ids[0] = 7;
+        standing_scores[0] = 1200;
+        let pkt = StorySyncPacket {
+            peer_id: 2,
+            seq: 3,
+            flags: 0,
+            msg: StorySyncMsg::FreemodeEvent {
+                event_id: 44,
+                kind: 1,
+                phase: 2,
+                flags: 1,
+                checkpoint_count: 2,
+                standing_count: 1,
+                timer_ms: 12_000,
+                countdown_ms: 0,
+                pot: 40_000,
+                winner_cut: 25_000,
+                participant_cut: 5_000,
+                zone_pos: [100.0, 200.0, 30.0],
+                checkpoints,
+                standing_ids,
+                standing_scores,
+            },
+        };
+        let raw = pkt.encode();
+        assert!(raw.len() <= MAX_UDP_PAYLOAD);
+        assert_eq!(StorySyncPacket::decode(&raw), Some(pkt.clone()));
+
+        let mut bad = pkt;
+        if let StorySyncMsg::FreemodeEvent { checkpoints, .. } = &mut bad.msg {
+            checkpoints[0] = [f32::NAN, 0.0, 0.0];
+        }
+        assert!(StorySyncPacket::decode(&bad.encode()).is_none());
     }
 }

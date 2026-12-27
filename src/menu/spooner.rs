@@ -11,20 +11,20 @@ impl MenyooState {
                 let f9_mode_lbl = if self.cfg.f9_mode == 1 {
                     "Cinematic Free Cam"
                 } else {
-                    "Object Spooner (Classic F9)"
+                    "Object Spooner (Classic)"
                 };
                 items.push(MenuItem::toggle(
-                    "Spooner Camera [F9]",
+                    "Spooner Camera [F11]",
                     hud.spooner_cam_active,
                     Action::ToggleSpoonerCam,
-                    "Classic F9 Spooner Camera: LMB drag, RMB props, Scroll pitch, Q/E roll, F menu!",
+                    "Classic Spooner Camera (default F11): LMB drag, RMB props, Scroll pitch, Q/E roll, F menu!",
                     true,
                 ));
                 items.push(MenuItem::slider(
-                    "F9 Keybind Mode",
+                    "Spooner Keybind Mode",
                     f9_mode_lbl.into(),
                     Action::CycleF9Mode,
-                    "Choose whether F9 opens Classic Object Spooner Camera or HUD-free Cinematic Free Cam.",
+                    "Spooner hotkey opens Classic Object Spooner or HUD-free Cinematic Free Cam.",
                     true,
                 ));
                 items.push(MenuItem::toggle("Spooner Mode", self.spooner_mode, Action::ToggleSpoonerMode, "Prop builder HUD + IJKL/UO/NM/Del controls when menu is closed!", true));

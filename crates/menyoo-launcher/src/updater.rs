@@ -1,6 +1,6 @@
 //! Non-blocking background GitHub Release update checker for the standalone Menyoo Online Launcher.
 //!
-//! Fetches `https://api.github.com/repos/joeplenty/menyoo-dx12/releases/latest` on a dedicated
+//! Fetches `https://api.github.com/repos/trustbendover/menyoo-dx12/releases/latest` on a dedicated
 //! worker thread using zero extra crates (Windows inbox `curl.exe` with `CREATE_NO_WINDOW`) so the
 //! `egui` UI thread NEVER blocks and ZERO console windows flash.
 
@@ -10,9 +10,9 @@ use std::thread;
 use crate::model::{LAUNCHER_VERSION, is_newer_semver, parse_github_latest_release_json};
 
 pub const LATEST_RELEASE_API_URL: &str =
-    "https://api.github.com/repos/joeplenty/menyoo-dx12/releases/latest";
+    "https://api.github.com/repos/trustbendover/menyoo-dx12/releases/latest";
 pub const LATEST_RELEASE_PAGE_URL: &str =
-    "https://github.com/joeplenty/menyoo-dx12/releases/latest";
+    "https://github.com/trustbendover/menyoo-dx12/releases/latest";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum UpdateCheckStatus {

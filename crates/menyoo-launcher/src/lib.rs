@@ -344,7 +344,7 @@ mod tests {
         assert!(!is_newer_semver("4.2.6", "v4.2.6"));
         assert!(!is_newer_semver("4.2.7", "v4.2.6"));
 
-        let sample = r#"{"tag_name":"v4.2.7","html_url":"https://github.com/joeplenty/menyoo-dx12/releases/tag/v4.2.7"}"#;
+        let sample = r#"{"tag_name":"v4.2.7","html_url":"https://github.com/trustbendover/menyoo-dx12/releases/tag/v4.2.7"}"#;
         let (tag, url) = parse_github_latest_release_json(sample).expect("parse github json");
         assert_eq!(tag, "v4.2.7");
         assert!(url.contains("/releases/tag/v4.2.7"));

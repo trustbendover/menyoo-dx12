@@ -10,7 +10,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "$curExe = Join-Path $root 'menyoo-online-launcher.exe';" ^
   "$curVer = if (Test-Path -LiteralPath $curExe) { (Get-Item -LiteralPath $curExe).VersionInfo.FileVersion } else { 'unknown' };" ^
   "Write-Host ('Installed launcher version: ' + $curVer);" ^
-  "$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/joeplenty/menyoo-dx12/releases/latest' -Headers @{ 'User-Agent' = 'Menyoo-Online-Updater' };" ^
+  "$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/trustbendover/menyoo-dx12/releases/latest' -Headers @{ 'User-Agent' = 'Menyoo-Online-Updater' };" ^
   "$tag = [string]$rel.tag_name;" ^
   "$asset = $rel.assets | Where-Object { $_.name -match '^Menyoo-Online-.*-Windows-x64\.zip$' } | Select-Object -First 1;" ^
   "if (-not $asset) { throw 'Could not find Menyoo-Online Windows x64 zip in latest release.' };" ^
@@ -37,7 +37,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command ^
   "} finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }"
 if errorlevel 1 (
     echo.
-    echo [!] Update failed. Check the message above or download from https://github.com/joeplenty/menyoo-dx12/releases/latest
+    echo [!] Update failed. Check the message above or download from https://github.com/trustbendover/menyoo-dx12/releases/latest
     if not defined MENYOO_NO_PAUSE pause
     exit /b 1
 )

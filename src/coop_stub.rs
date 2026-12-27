@@ -724,6 +724,11 @@ pub enum CoopEventKind {
         lights_state_mask: u8,
         tire_burst_mask: u8,
         damage_flags: u8,
+        engine_hp_pct: u8,
+        body_hp_pct: u8,
+    },
+    ShareWaypoint {
+        pos: [f32; 3],
     },
     VehOwnership {
         veh_net_id: u64,
@@ -1181,7 +1186,7 @@ pub struct CoopMissionObjective {
     pub blip_color: u32,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VehDamageSnapshot {
     pub doors_broken_mask: u8,
     pub doors_open_mask: u8,
@@ -1189,6 +1194,23 @@ pub struct VehDamageSnapshot {
     pub lights_state_mask: u8,
     pub tire_burst_mask: u8,
     pub damage_flags: u8,
+    pub engine_hp_pct: u8,
+    pub body_hp_pct: u8,
+}
+
+impl Default for VehDamageSnapshot {
+    fn default() -> Self {
+        Self {
+            doors_broken_mask: 0,
+            doors_open_mask: 0,
+            windows_broken_mask: 0,
+            lights_state_mask: 0,
+            tire_burst_mask: 0,
+            damage_flags: 0,
+            engine_hp_pct: 255,
+            body_hp_pct: 255,
+        }
+    }
 }
 
 impl VehDamageSnapshot {
@@ -1212,6 +1234,8 @@ impl VehDamageSnapshot {
             lights_state_mask: self.lights_state_mask,
             tire_burst_mask: self.tire_burst_mask,
             damage_flags: self.damage_flags & !VEH_DMG_FLAG_REPAIRED,
+            engine_hp_pct: self.engine_hp_pct,
+            body_hp_pct: self.body_hp_pct,
         }
     }
 }
@@ -1473,6 +1497,7 @@ pub struct CoopTickActions {
     pub script_cam_fallback: Option<ScriptCamFallbackCmd>,
     pub world_env_sync: Option<WorldEnvSyncCmd>,
     pub seated_mission_occupants: Option<Vec<WorldSyncSeatedOccupant>>,
+    pub shared_waypoint: Option<(String, [f32; 3])>,
 }
 
 pub type CoopFrameActions = CoopTickActions;
@@ -1523,6 +1548,7 @@ impl Default for CoopTickActions {
             script_cam_fallback: None,
             world_env_sync: None,
             seated_mission_occupants: None,
+            shared_waypoint: None,
         }
     }
 }
@@ -1542,7 +1568,7 @@ pub enum CoopFeedKind {
     HostMigrated = 8,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CoopNametag {
     pub label: String,
     pub screen_x: f32,
@@ -1560,6 +1586,31 @@ pub struct CoopNametag {
     pub armor_pct: u8,
     pub veh_type_icon: u8,
     pub is_story_partner: bool,
+    pub occlusion_alpha: f32,
+}
+
+impl Default for CoopNametag {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            screen_x: 0.0,
+            screen_y: 0.0,
+            distance_m: 0.0,
+            in_vehicle: false,
+            seat_idx: -1,
+            health_pct: 0,
+            peer_id: 0,
+            is_host: false,
+            wanted_level: 0,
+            is_typing: false,
+            is_passive: false,
+            is_dead: false,
+            armor_pct: 0,
+            veh_type_icon: 0,
+            is_story_partner: false,
+            occlusion_alpha: 1.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1638,6 +1689,7 @@ pub struct CoopMinimapBlip {
     pub is_passive: bool,
     pub veh_type_icon: u8,
     pub is_story_partner: bool,
+    pub is_objective: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1675,6 +1727,44 @@ pub struct StoryCoopSnapshot {
     pub skip_votes_yes: u8,
     pub skip_votes_needed: u8,
     pub auto_match_partner: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct HeistHudSnapshot {
+    pub active: bool,
+    pub title: String,
+    pub objective: String,
+    pub phase: u8,
+    pub progress_pct: u8,
+    pub distance_m: f32,
+    pub loot_value: u32,
+    pub cracking: bool,
+    pub compass: String,
+    pub goal_pos: [f32; 3],
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EventHudSnapshot {
+    pub active: bool,
+    pub title: String,
+    pub line: String,
+    pub countdown: Option<String>,
+    pub markers: Vec<[f32; 3]>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EventSnapshot {
+    pub event_id: u32,
+    pub kind: u8,
+    pub phase: u8,
+    pub zone_pos: [f32; 3],
+}
+
+pub struct HeistSnapshot {
+    pub heist_id: u32,
+    pub kind: u8,
+    pub phase: u8,
+    pub target_pos: [f32; 3],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1894,6 +1984,44 @@ pub fn should_draw_compass() -> bool { false }
 #[inline(always)]
 pub fn should_draw_party_hud() -> bool { false }
 #[inline(always)]
+pub fn heist_hud_snapshot(_local_pos: [f32; 3], _heading_deg: f32) -> HeistHudSnapshot { HeistHudSnapshot::default() }
+#[inline(always)]
+pub fn heist_nav_goal() -> Option<[f32; 3]> { None }
+#[inline(always)]
+pub fn heist_teleport_pos() -> Option<[f32; 3]> { None }
+#[inline(always)]
+pub fn event_nav_goal() -> Option<[f32; 3]> { None }
+#[inline(always)]
+pub fn event_wanted_live() -> bool { false }
+#[inline(always)]
+pub fn project_cached_world(_pos: [f32; 3], _screen_w: f32, _screen_h: f32) -> Option<[f32; 2]> { None }
+#[inline(always)]
+pub fn current_event_snapshot() -> EventSnapshot { EventSnapshot::default() }
+pub const EVENT_PHASE_LIVE: u8 = 2;
+#[inline(always)]
+pub fn tick_coop_heist(_local: &LocalCoopFrame, _actions: &mut CoopTickActions) {}
+#[inline(always)]
+pub fn take_heist_cleanup_request() -> bool { false }
+#[inline(always)]
+pub fn take_heist_spawn_request() -> Option<HeistSnapshot> { None }
+#[inline(always)]
+pub fn publish_heist_world_progress(_guards_remaining: u8, _guards_total: u8, _loot_bags: u8, _breach_done: bool, _loot_secured: bool) {}
+#[inline(always)]
+pub fn heist_world_progress() -> (u8, u8, u8, bool, bool) { (0, 0, 0, false, false) }
+#[inline(always)]
+pub fn take_heist_payout() -> Option<(u32, u32)> { None }
+#[inline(always)]
+pub fn event_hud_snapshot(_local_pos: [f32; 3]) -> EventHudSnapshot { EventHudSnapshot::default() }
+#[inline(always)]
+pub fn tick_coop_event(_local: &LocalCoopFrame, _actions: &mut CoopTickActions) {}
+#[inline(always)]
+pub fn take_event_cleanup_request() -> bool { false }
+#[inline(always)]
+pub fn take_event_spawn_request() -> Option<EventSnapshot> { None }
+#[inline(always)]
+pub fn take_event_payout() -> Option<u32> { None }
+pub const EVENT_KIND_HOTZONE: u8 = 4;
+#[inline(always)]
 pub fn has_active_chat() -> bool { false }
 #[inline(always)]
 pub fn should_draw_session_bar() -> bool { false }
@@ -2056,6 +2184,22 @@ pub fn poll_live_auto_join_file() -> bool { false }
 #[inline(always)]
 pub fn has_pending_auto_join() -> bool { false }
 #[inline(always)]
+pub fn has_pending_auto_rejoin() -> bool { false }
+#[inline(always)]
+pub fn auto_rejoin_attempts() -> u8 { 0 }
+#[inline(always)]
+pub fn cancel_auto_rejoin(_notify: bool) {}
+#[inline(always)]
+pub fn last_session_menu_tag() -> Option<String> { None }
+#[inline(always)]
+pub fn start_rejoin_previous_session_async() -> bool { false }
+#[cfg(test)]
+pub fn rejoin_test_write_last_session(_path: &std::path::Path, _room_code: &str) {}
+#[cfg(test)]
+pub fn rejoin_test_clear_last_session() {}
+#[cfg(test)]
+pub fn rejoin_test_isolate_empty_last_session() {}
+#[inline(always)]
 pub fn consume_pending_auto_join_once() -> bool { false }
 #[inline(always)]
 pub fn try_consume_auto_join_default_async() -> bool { false }
@@ -2088,6 +2232,10 @@ pub fn active_killfeed() -> Vec<CoopKillfeedEntry> { Vec::new() }
 pub fn update_local_minimap_basis(_pos: [f32; 3], _heading_deg: f32) {}
 #[inline(always)]
 pub fn minimap_blips_snapshot() -> Vec<CoopMinimapBlip> { Vec::new() }
+#[inline(always)]
+pub fn set_objective_overlay(_pos: Option<[f32; 3]>) {}
+#[inline(always)]
+pub fn objective_overlay_active() -> bool { false }
 #[inline(always)]
 pub fn scoreboard_snapshot() -> Vec<CoopScoreboardRow> { Vec::new() }
 #[inline(always)]
@@ -2188,6 +2336,7 @@ pub fn send_quick_chat(_text: &str) -> bool { false }
 pub fn send_weapon_shot(_start: [f32; 3], _end: [f32; 3], _weapon_hash: u32) -> bool { false }
 #[inline(always)]
 pub fn send_teleport_invite(_pos: [f32; 3]) -> bool { false }
+pub fn send_share_waypoint(_pos: [f32; 3]) -> bool { false }
 #[inline(always)]
 pub fn send_summon_all(_pos: [f32; 3]) -> bool { false }
 #[inline(always)]
