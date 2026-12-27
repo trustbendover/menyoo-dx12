@@ -15,7 +15,7 @@ resolver = "3"
 
 [package]
 name = "menyoo-dx12"
-version = "4.4.3"
+version = "4.4.4"
 edition = "2024"
 rust-version = "1.88"
 license-file = "LICENSE"

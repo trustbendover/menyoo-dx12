@@ -979,6 +979,7 @@
     "gfx_set_thermal_fx": "0x0",
     "set_new_waypoint": "0x0",
     "set_waypoint_off": "0x0",
+    "set_waypoint_inner": "0x0",
     "wep_get_attach_comp": "0x0",
     "wep_comp_list_add": "0x0",
     "wep_comp_list_remove": "0x0",

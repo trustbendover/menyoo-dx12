@@ -86750,6 +86750,8 @@ struct HeistSpawnJob {
     breach_ms: u32,
     loot_bags: u8,
     loot_hold_ms: u32,
+    doors_opened: bool,
+    last_spawn_log: String,
 }
 
 #[cfg(feature = "coop")]
@@ -86790,10 +86792,14 @@ fn step_heist_spawn_job(base: u64, rvas: &RvaTable, ptrs: &Mutex<Vec<u64>>) {
             _ => (&["riot", "guardian"], 0x0bb9_fdef_c4bd_e3db),
         };
         let hash = heist_vehicle_hash(base, rvas, needles, fallback);
-        heist_log(&format!(
+        let line = format!(
             "[Heist/Spawn] vehicle kind={} hash=0x{hash:016X} ground=({:.1},{:.1},{:.1})",
             job.snap.kind, site[0], site[1], site[2]
-        ));
+        );
+        if job.last_spawn_log != line {
+            heist_log(&line);
+            job.last_spawn_log = line;
+        }
         if hash != 0 {
             start_vehicle_spawn_ex(
                 base,
@@ -86821,7 +86827,11 @@ fn step_heist_spawn_job(base: u64, rvas: &RvaTable, ptrs: &Mutex<Vec<u64>>) {
             if let Ok(mut list) = ptrs.lock() {
                 list.push(veh);
             }
-            heist_log(&format!("[Heist/Spawn] truck ptr=0x{veh:X} z={:.2}", site[2]));
+            let line = format!("[Heist/Spawn] truck ptr=0x{veh:X} z={:.2}", site[2]);
+            if job.last_spawn_log != line {
+                heist_log(&line);
+                job.last_spawn_log = line;
+            }
         }
         if job.snap.kind == crate::coop::HEIST_KIND_CONVOY {
             let escort = heist_vehicle_hash(
@@ -86907,11 +86917,15 @@ fn step_heist_spawn_job(base: u64, rvas: &RvaTable, ptrs: &Mutex<Vec<u64>>) {
             return;
         }
         job.stage = 9;
-        heist_log(&format!(
+        let line = format!(
             "[Heist/Spawn] guards spawned={} truck=0x{:X}",
             job.guards.len(),
             job.truck
-        ));
+        );
+        if job.last_spawn_log != line {
+            heist_log(&line);
+            job.last_spawn_log = line;
+        }
     }
 
     if job.stage >= 9 {
@@ -86943,7 +86957,8 @@ fn step_heist_spawn_job(base: u64, rvas: &RvaTable, ptrs: &Mutex<Vec<u64>>) {
             }
             if job.breach_ms >= 4_000 {
                 breach = true;
-                if job.truck > 0x10000
+                if !job.doors_opened
+                    && job.truck > 0x10000
                     && rvas.fn_veh_set_door_control != 0
                     && let Some(h) = get_entity_script_handle(base, rvas, job.truck)
                 {
@@ -86953,6 +86968,7 @@ fn step_heist_spawn_job(base: u64, rvas: &RvaTable, ptrs: &Mutex<Vec<u64>>) {
                     f(&h, 2, 1);
                     f(&h, 3, 1);
                     f(&h, 5, 1);
+                    job.doors_opened = true;
                 }
             }
             if breach && near_rear && !in_truck && job.loot_bags < 3 {
@@ -86998,6 +87014,8 @@ fn apply_coop_heist_world(base: u64, rvas: &RvaTable) {
                 breach_ms: 0,
                 loot_bags: 0,
                 loot_hold_ms: 0,
+                doors_opened: false,
+                last_spawn_log: String::new(),
             });
         }
         crate::coop::publish_heist_world_progress(0, 0, 0, false, false);
@@ -87087,16 +87105,124 @@ static COOP_OBJECTIVE_FROM_ACTIVITY: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "coop")]
 static COOP_OBJ_NAV_BLIP: AtomicI32 = AtomicI32::new(0);
 #[cfg(feature = "coop")]
-static COOP_OBJ_NAV_CTX: AtomicU64 = AtomicU64::new(0);
-#[cfg(feature = "coop")]
 static COOP_OBJ_NAV_LAST: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
 #[cfg(feature = "coop")]
-static COOP_OBJ_NAV_RES: Mutex<DirectBlipResourceBuf> =
-    Mutex::new(DirectBlipResourceBuf([0u8; 0x60]));
+static COOP_OBJ_WAYPOINT_OWNED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "coop")]
+static COOP_OBJ_WAYPOINT_POS: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+#[cfg(feature = "coop")]
+static COOP_OBJ_GPS_LOG: Mutex<String> = Mutex::new(String::new());
 #[cfg(feature = "coop")]
 static NAV_RADIUS_BLIP: AtomicI32 = AtomicI32::new(0);
 
-/// Creates or moves the native objective blip and turns on its GPS route.
+/// Verified prologue of `set_waypoint_inner` (`sub rsp,0x38; vmovsd xmm0,[rdx]`).
+#[cfg(feature = "coop")]
+const SET_WAYPOINT_INNER_PROLOGUE: [u8; 8] = [0x48, 0x83, 0xEC, 0x38, 0xC5, 0xFB, 0x10, 0x02];
+
+#[cfg(feature = "coop")]
+fn heist_gps_log_on_change(line: String) {
+    let changed = COOP_OBJ_GPS_LOG
+        .lock()
+        .map(|mut last| {
+            if *last == line {
+                false
+            } else {
+                *last = line.clone();
+                true
+            }
+        })
+        .unwrap_or(true);
+    if changed {
+        heist_log(&line);
+    }
+}
+
+/// Calls the game waypoint manager setter. Returns true only when the call was issued.
+#[cfg(feature = "coop")]
+fn apply_coop_waypoint_inner(base: u64, rvas: &RvaTable, pos: [f32; 3]) -> bool {
+    if base <= 0x10000
+        || rvas.fn_set_waypoint_inner == 0
+        || rvas.g_waypoint_mgr == 0
+        || !pos.iter().all(|c| c.is_finite())
+    {
+        return false;
+    }
+    let fn_addr = base + rvas.fn_set_waypoint_inner;
+    let Some(prologue) = trainer::safe_read::<[u8; 8]>(fn_addr as usize) else {
+        return false;
+    };
+    if prologue != SET_WAYPOINT_INNER_PROLOGUE {
+        return false;
+    }
+    let Some(mgr) = trainer::safe_read::<u64>((base + rvas.g_waypoint_mgr) as usize) else {
+        return false;
+    };
+    if mgr <= 0x10000 || trainer::safe_read::<u64>(mgr as usize).is_none() {
+        return false;
+    }
+    let xy = [pos[0], pos[1]];
+    // SAFETY: prologue-checked inner ABI `(mgr, const f32* xy, f32 z, extra=0)`.
+    let set_wp: extern "system" fn(u64, *const [f32; 2], f32, u64) =
+        unsafe { std::mem::transmute(fn_addr as usize) };
+    set_wp(mgr, &xy, pos[2], 0);
+    COOP_OBJ_WAYPOINT_OWNED.store(true, Ordering::Release);
+    if let Ok(mut slot) = COOP_OBJ_WAYPOINT_POS.lock() {
+        *slot = pos;
+    }
+    true
+}
+
+#[cfg(feature = "coop")]
+fn coop_waypoint_still_ours(base: u64, rvas: &RvaTable, ours: [f32; 3]) -> bool {
+    if rvas.g_waypoint_mgr == 0 {
+        return read_native_waypoint_coords(base, rvas)
+            .is_some_and(|cur| (cur[0] - ours[0]).hypot(cur[1] - ours[1]) <= 8.0);
+    }
+    let Some(mgr) = trainer::safe_read::<u64>((base + rvas.g_waypoint_mgr) as usize) else {
+        return false;
+    };
+    if mgr <= 0x10000 {
+        return false;
+    }
+    let Some(blip) = trainer::safe_read::<u64>((mgr + 0x08) as usize) else {
+        return false;
+    };
+    if blip <= 0x10000 {
+        return false;
+    }
+    let Some(xy) = trainer::safe_read::<[f32; 2]>((mgr + 0x14) as usize) else {
+        return false;
+    };
+    xy[0].is_finite()
+        && xy[1].is_finite()
+        && (xy[0] - ours[0]).hypot(xy[1] - ours[1]) <= 8.0
+}
+
+/// Clears the GPS route only when it is still the waypoint this activity set.
+#[cfg(feature = "coop")]
+fn clear_coop_waypoint_if_ours(base: u64, rvas: &RvaTable) {
+    if !COOP_OBJ_WAYPOINT_OWNED.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let ours = COOP_OBJ_WAYPOINT_POS
+        .lock()
+        .map(|p| *p)
+        .unwrap_or([0.0; 3]);
+    if let Ok(mut slot) = COOP_OBJ_WAYPOINT_POS.lock() {
+        *slot = [0.0; 3];
+    }
+    if !coop_waypoint_still_ours(base, rvas, ours) {
+        return;
+    }
+    if rvas.fn_set_waypoint_off == 0 {
+        return;
+    }
+    let clear_wp: extern "system" fn() =
+        unsafe { std::mem::transmute((base + rvas.fn_set_waypoint_off) as usize) };
+    clear_wp();
+}
+
+/// Creates or moves the native objective blip and sets a real GPS waypoint when the goal moves.
 #[cfg(feature = "coop")]
 fn place_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &str) {
     crate::coop::set_objective_overlay(Some(pos));
@@ -87110,211 +87236,68 @@ fn place_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &s
     }
     let moved = COOP_OBJ_NAV_LAST
         .try_lock()
-        .map(|last| (last[0] - pos[0]).hypot(last[1] - pos[1]) > 1.0)
+        .map(|last| (last[0] - pos[0]).hypot(last[1] - pos[1]) > 2.0)
         .unwrap_or(true);
     if handle != 0 && moved && rvas.fn_set_blip_coords != 0 {
         let pos4 = Align16F32x4([pos[0], pos[1], pos[2], 0.0]);
         let set_c: extern "system" fn(i32, *const Align16F32x4) -> u8 =
             unsafe { std::mem::transmute((base + rvas.fn_set_blip_coords) as usize) };
         let _ = set_c(handle, &pos4);
-        if let Ok(mut last) = COOP_OBJ_NAV_LAST.try_lock() {
-            *last = pos;
-        }
     }
-    write_coop_gps_route(base, rvas, pos);
-    if handle == 0 {
+    let created_now = handle == 0;
+    if created_now {
         handle = create_coop_objective_blip(base, rvas, pos, name);
         COOP_OBJ_NAV_BLIP.store(handle, Ordering::Release);
+    }
+    let need_waypoint = moved || created_now;
+    let waypoint_set = if need_waypoint {
+        apply_coop_waypoint_inner(base, rvas, pos)
+    } else {
+        COOP_OBJ_WAYPOINT_OWNED.load(Ordering::Acquire)
+    };
+    if moved || handle != 0 {
         if let Ok(mut last) = COOP_OBJ_NAV_LAST.try_lock() {
             *last = pos;
         }
     }
-    if handle != 0 {
-        enable_coop_objective_route(base, rvas, handle);
-        force_coop_blip_visible(base, rvas, handle, pos);
-    }
-    heist_log(&format!(
-        "[Heist/GPS] blip={handle} pos=({:.1},{:.1},{:.1}) route={} waypoint_rva=0x{:X}",
-        pos[0],
-        pos[1],
-        pos[2],
-        if rvas.gps_waypoint_active != 0 || rvas.gps_route_slot0 != 0 { "written" } else { "missing" },
-        rvas.fn_set_new_waypoint
-    ));
-}
-
-#[cfg(feature = "coop")]
-fn write_coop_gps_route(base: u64, rvas: &RvaTable, pos: [f32; 3]) {
-    if base <= 0x10000 {
-        return;
-    }
-    // These are plain globals the trainer already reads. Never call a script-native
-    // wrapper here: `set_objective_blip_active` expects a live `scrNativeCallContext`.
-    if rvas.gps_waypoint_active != 0
-        && trainer::safe_read::<u8>((base + rvas.gps_waypoint_active) as usize).is_some()
-    {
-        let _ = trainer::safe_write::<u8>((base + rvas.gps_waypoint_active) as usize, 1);
-    }
-    if rvas.gps_waypoint_pos != 0
-        && trainer::safe_read::<[f32; 4]>((base + rvas.gps_waypoint_pos) as usize).is_some()
-    {
-        let _ = trainer::safe_write::<[f32; 4]>((base + rvas.gps_waypoint_pos) as usize, [pos[0], pos[1], pos[2], 0.0]);
-    }
-    for slot in [rvas.gps_route_slot0, rvas.gps_route_slot1, rvas.gps_route_slots_base] {
-        if slot == 0 || trainer::safe_read::<u8>((base + slot) as usize).is_none() {
-            continue;
-        }
-        if trainer::safe_read::<[f32; 4]>((base + slot + 0x10) as usize).is_none() {
-            continue;
-        }
-        let _ = trainer::safe_write::<u8>((base + slot) as usize, 1);
-        let _ = trainer::safe_write::<[f32; 4]>((base + slot + 0x10) as usize, [pos[0], pos[1], pos[2], 0.0]);
-    }
-}
-
-#[cfg(feature = "coop")]
-fn force_coop_blip_visible(base: u64, rvas: &RvaTable, handle: i32, pos: [f32; 3]) {
-    if handle == 0 || rvas.fn_blip_resolve_ptr == 0 {
-        return;
-    }
-    let resolve: extern "system" fn(i32) -> u64 =
-        unsafe { std::mem::transmute((base + rvas.fn_blip_resolve_ptr) as usize) };
-    let blip = resolve(handle);
-    if blip <= 0x10000 {
-        return;
-    }
-    let vis_off = if rvas.blip_display_state_off != 0 { rvas.blip_display_state_off } else { 0x0c1 };
-    let pos_off = if rvas.blip_world_pos_off != 0 { rvas.blip_world_pos_off } else { 0x020 };
-    let Some(vis) = trainer::safe_read::<u8>((blip + vis_off) as usize) else {
-        return;
+    let waypoint_state = if waypoint_set {
+        "set"
+    } else if rvas.fn_set_waypoint_inner == 0 || rvas.g_waypoint_mgr == 0 {
+        "missing"
+    } else {
+        "failed"
     };
-    if vis <= 3 {
-        // Mission objective reader treats display <= 3 as hidden. 8 shows on minimap and pause map.
-        let _ = trainer::safe_write::<u8>((blip + vis_off) as usize, 8);
-    }
-    if trainer::safe_read::<[f32; 4]>((blip + pos_off) as usize).is_some() {
-        let _ = trainer::safe_write::<[f32; 4]>((blip + pos_off) as usize, [pos[0], pos[1], pos[2], 0.0]);
-    }
-    if rvas.blip_style_gps_flags_off != 0
-        && let Some(flags) = trainer::safe_read::<u32>((blip + rvas.blip_style_gps_flags_off) as usize)
-    {
-        let _ = trainer::safe_write::<u32>((blip + rvas.blip_style_gps_flags_off) as usize, flags | 1);
-    }
+    heist_gps_log_on_change(format!(
+        "[Heist/GPS] blip={handle} pos=({:.1},{:.1},{:.1}) waypoint={waypoint_state} inner_rva=0x{:X}",
+        pos[0], pos[1], pos[2], rvas.fn_set_waypoint_inner
+    ));
 }
 
 #[cfg(feature = "coop")]
 fn create_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &str) -> i32 {
     let style = resolve_valid_blip_style(base, rvas, 0, false);
-    // Prefer the trainer's working native blip creator. The resource constructor can return a
-    // handle that never enters the visible blip manager.
-    let native = create_native_blip_direct(base, rvas, style, false, false, pos, 0.0, 1, &[], name);
-    if native != 0 {
-        if rvas.fn_blip_resolve_ptr != 0 {
-            let resolve: extern "system" fn(i32) -> u64 =
-                unsafe { std::mem::transmute((base + rvas.fn_blip_resolve_ptr) as usize) };
-            // Resolved blip pointer is not the resource context `blip_set_objective_direct` needs.
-            let _ = resolve(native);
-            COOP_OBJ_NAV_CTX.store(0, Ordering::Release);
-        }
-        return native;
-    }
-    let pos4 = Align16F32x4([pos[0], pos[1], pos[2], 0.0]);
-    if rvas.fn_blip_create_resource_direct != 0
-        && let Ok(mut res) = COOP_OBJ_NAV_RES.try_lock()
-    {
-        res.0.fill(0);
-        let ctor: extern "system" fn(*mut DirectBlipResourceBuf, *const u32, *const Align16F32x4) =
-            unsafe { std::mem::transmute((base + rvas.fn_blip_create_resource_direct) as usize) };
-        ctor(&mut *res, &style, &pos4);
-        let handle = i32::from_le_bytes([res.0[0x10], res.0[0x11], res.0[0x12], res.0[0x13]]);
-        let ctx = u64::from_le_bytes([
-            res.0[0x38],
-            res.0[0x39],
-            res.0[0x3a],
-            res.0[0x3b],
-            res.0[0x3c],
-            res.0[0x3d],
-            res.0[0x3e],
-            res.0[0x3f],
-        ]);
-        COOP_OBJ_NAV_CTX.store(if ctx > 0x10000 { ctx } else { 0 }, Ordering::Release);
-        if handle != 0 {
-            if rvas.fn_set_blip_sprite != 0 {
-                let set_sp: extern "system" fn(i32, u32, u8) =
-                    unsafe { std::mem::transmute((base + rvas.fn_set_blip_sprite) as usize) };
-                set_sp(handle, 1, 1);
-            }
-            set_native_blip_name_direct(base, rvas, handle, name);
-            return handle;
-        }
-    }
-    let created = create_native_blip_direct(base, rvas, style, false, false, pos, 0.0, 1, &[], name);
-    if created != 0 && rvas.fn_blip_resolve_ptr != 0 {
-        let resolve: extern "system" fn(i32) -> u64 =
-            unsafe { std::mem::transmute((base + rvas.fn_blip_resolve_ptr) as usize) };
-        let _ = resolve(created);
-        COOP_OBJ_NAV_CTX.store(0, Ordering::Release);
-    }
-    created
-}
-
-#[cfg(feature = "coop")]
-fn enable_coop_objective_route(base: u64, rvas: &RvaTable, handle: i32) {
-    let ctx = COOP_OBJ_NAV_CTX.load(Ordering::Acquire);
-    if handle == 0 || ctx <= 0x10000 {
-        return;
-    }
-    // `set_objective_blip_active` is a script-native wrapper. Calling it with raw
-    // `(handle, ctx, 1)` makes it read `NULL+0x78` and crash with 0xC0000005.
-    // The guest-mission path uses the inner `blip_set_objective_direct` only when
-    // `ctx` is the live resource pointer from `blip_create_resource_direct`.
-    if ctx <= 0x10000 || rvas.fn_blip_set_objective_direct == 0 {
-        return;
-    }
-    if trainer::safe_read::<u64>(ctx as usize).is_none() {
-        return;
-    }
-    let set_obj: extern "system" fn(i32, u64, u8) =
-        unsafe { std::mem::transmute((base + rvas.fn_blip_set_objective_direct) as usize) };
-    set_obj(handle, ctx, 1);
+    // `set_blip_sprite` takes a sprite hash. Working remote-player blips pass 0 and keep the style default.
+    create_native_blip_direct(base, rvas, style, false, false, pos, 0.0, 0, &[], name)
 }
 
 #[cfg(feature = "coop")]
 fn clear_coop_objective_blip(base: u64, rvas: &RvaTable) {
     crate::coop::set_objective_overlay(None);
     let handle = COOP_OBJ_NAV_BLIP.swap(0, Ordering::AcqRel);
-    COOP_OBJ_NAV_CTX.store(0, Ordering::Release);
     if let Ok(mut last) = COOP_OBJ_NAV_LAST.try_lock() {
         *last = [0.0; 3];
     }
-    if handle == 0 {
-        return;
+    if let Ok(mut last) = COOP_OBJ_GPS_LOG.lock() {
+        last.clear();
     }
-    if rvas.fn_blip_destroy_resource_direct != 0
-        && let Ok(mut res) = COOP_OBJ_NAV_RES.try_lock()
-    {
-        let cur = i32::from_le_bytes([res.0[0x10], res.0[0x11], res.0[0x12], res.0[0x13]]);
-        if cur == handle || cur == 0 {
-            res.0[0x10..0x14].copy_from_slice(&handle.to_le_bytes());
-            let destroy: extern "system" fn(*mut DirectBlipResourceBuf) = unsafe {
-                std::mem::transmute((base + rvas.fn_blip_destroy_resource_direct) as usize)
-            };
-            destroy(&mut *res);
-            res.0.fill(0);
-            return;
-        }
-    }
-    destroy_native_blip_direct(base, rvas, handle);
-    if rvas.fn_remove_blip != 0 {
-        let mut h = handle;
-        let rem: extern "system" fn(*mut i32) =
-            unsafe { std::mem::transmute((base + rvas.fn_remove_blip) as usize) };
-        rem(&mut h);
+    clear_coop_waypoint_if_ours(base, rvas);
+    if handle != 0 {
+        destroy_native_blip_direct(base, rvas, handle);
     }
 }
 
 /// Keeps a native GPS route and pause-map / minimap blip on the live heist or race objective.
-/// Re-applies if the waypoint is missing or drifted, and clears both on finish, abort, or leave.
+/// Re-applies the waypoint only when the goal moves, and clears both on finish, abort, or leave.
 #[cfg(feature = "coop")]
 fn step_coop_objective_nav(base: u64, rvas: &RvaTable) {
     let activity = crate::coop::heist_nav_goal().or_else(crate::coop::event_nav_goal);
@@ -87327,6 +87310,7 @@ fn step_coop_objective_nav(base: u64, rvas: &RvaTable) {
     let Some(pos) = goal else {
         if COOP_OBJECTIVE_FROM_ACTIVITY.swap(false, Ordering::AcqRel)
             || COOP_OBJ_NAV_BLIP.load(Ordering::Acquire) != 0
+            || COOP_OBJ_WAYPOINT_OWNED.load(Ordering::Acquire)
         {
             clear_coop_objective_blip(base, rvas);
         } else {
@@ -87347,14 +87331,6 @@ fn step_coop_objective_nav(base: u64, rvas: &RvaTable) {
     } else {
         "Shared Waypoint"
     };
-    // Prefer the real waypoint native when it exists; otherwise the objective blip carries the route.
-    if rvas.fn_set_new_waypoint != 0 {
-        let native = read_native_waypoint_coords(base, rvas);
-        let waypoint_ok = native.is_some_and(|cur| (cur[0] - pos[0]).hypot(cur[1] - pos[1]) <= 8.0);
-        if !waypoint_ok {
-            apply_set_new_waypoint(base, rvas, pos);
-        }
-    }
     place_coop_objective_blip(base, rvas, pos, label);
 
     if want_radius {
@@ -87373,7 +87349,7 @@ fn step_coop_objective_nav(base: u64, rvas: &RvaTable) {
                 true,
                 hotzone.zone_pos,
                 28.0,
-                1,
+                0,
                 &[],
                 "Hot Zone",
             );
@@ -92688,10 +92664,6 @@ fn step_coop_main_tick(base: u64, rvas: &RvaTable, tick: u64) {
         if !is_world_transition_or_loading_live(base, rvas) {
             step_coop_objective_nav(base, rvas);
         }
-    }
-    #[cfg(feature = "coop")]
-    if !crate::coop::is_active() && !is_world_transition_or_loading_live(base, rvas) {
-        step_coop_objective_nav(base, rvas);
     }
     #[cfg(feature = "coop")]
     process_coop_save_reload(base, rvas);
