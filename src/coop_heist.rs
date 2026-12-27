@@ -135,6 +135,11 @@ struct HeistRuntime {
     cleanup_pending: bool,
     payout_applied_id: u32,
     local_pos: [f32; 3],
+    guards_remaining: u8,
+    guards_total: u8,
+    loot_bags: u8,
+    loot_secured: bool,
+    breach_done: bool,
 }
 
 impl Default for HeistRuntime {
@@ -154,6 +159,11 @@ impl Default for HeistRuntime {
             cleanup_pending: false,
             payout_applied_id: 0,
             local_pos: [0.0; 3],
+            guards_remaining: 0,
+            guards_total: 0,
+            loot_bags: 0,
+            loot_secured: false,
+            breach_done: false,
         }
     }
 }
@@ -187,6 +197,11 @@ static HEIST: Mutex<HeistRuntime> = Mutex::new(HeistRuntime {
     cleanup_pending: false,
     payout_applied_id: 0,
     local_pos: [0.0; 3],
+    guards_remaining: 0,
+    guards_total: 0,
+    loot_bags: 0,
+    loot_secured: false,
+    breach_done: false,
 });
 
 pub fn heist_kind_name(kind: u8) -> &'static str {
@@ -203,15 +218,16 @@ pub fn heist_phase_objective(kind: u8, phase: u8) -> &'static str {
     match phase {
         HEIST_PHASE_ANNOUNCED => "Reach the marked heist site",
         HEIST_PHASE_ACTIVE => match kind {
-            HEIST_KIND_CONVOY => "Intercept the convoy and secure the loot",
+            HEIST_KIND_CONVOY => "Stop the Stockade and take out the guards",
             HEIST_KIND_VAULT => "Clear the guards and reach the stash",
             HEIST_KIND_CAR => "Neutralize the guards and steal the car",
             HEIST_KIND_DROP => "Clear the drop zone and grab the crates",
             _ => "Secure the objective",
         },
         HEIST_PHASE_CRACKING => match kind {
+            HEIST_KIND_CONVOY => "Breach the rear doors and grab the loot bags",
             HEIST_KIND_VAULT => "Crack the stash while the crew covers",
-            HEIST_KIND_CAR => "Get in the exotic car",
+            HEIST_KIND_CAR => "Take the exotic car only after the guards are down",
             _ => "Grab the loot",
         },
         HEIST_PHASE_ESCAPE => "Deliver the haul to the drop-off",
@@ -377,6 +393,8 @@ pub fn advance_heist_phase(
     cracker_present: bool,
     any_player_at_dropoff: bool,
     veh_health_pct: u8,
+    guards_cleared: bool,
+    loot_secured: bool,
 ) -> bool {
     let before = snap.phase;
     snap.veh_health_pct = veh_health_pct.min(100);
@@ -393,7 +411,7 @@ pub fn advance_heist_phase(
         HEIST_PHASE_ANNOUNCED if phase_elapsed_ms >= HEIST_ANNOUNCE_MS || any_player_at_site => {
             snap.phase = HEIST_PHASE_ACTIVE;
         }
-        HEIST_PHASE_ACTIVE if any_player_at_site => {
+        HEIST_PHASE_ACTIVE if any_player_at_site && guards_cleared => {
             snap.phase = HEIST_PHASE_CRACKING;
             snap.progress_pct = 0;
             *crack_accum_ms = 0;
@@ -403,12 +421,12 @@ pub fn advance_heist_phase(
                 *crack_accum_ms = crack_accum_ms.saturating_add(dt_ms);
             }
             snap.progress_pct = ((*crack_accum_ms).saturating_mul(100) / HEIST_CRACK_MS).min(100) as u8;
-            if snap.progress_pct >= 100 {
+            if snap.progress_pct >= 100 && loot_secured {
                 snap.phase = HEIST_PHASE_ESCAPE;
                 snap.loot_value = heist_loot_for_health(snap.kind, snap.veh_health_pct);
             }
         }
-        HEIST_PHASE_ESCAPE if any_player_at_dropoff => {
+        HEIST_PHASE_ESCAPE if any_player_at_dropoff && loot_secured => {
             snap.loot_value = heist_loot_for_health(snap.kind, snap.veh_health_pct);
             snap.cut_value = heist_equal_split(snap.loot_value, snap.participants.len());
             snap.clear_time_ms = snap.timer_ms;
@@ -587,7 +605,17 @@ pub fn heist_hud_snapshot(local_pos: [f32; 3], heading_deg: f32) -> HeistHudSnap
     HeistHudSnapshot {
         active: snap.phase != HEIST_PHASE_IDLE,
         title: heist_kind_name(snap.kind).to_owned(),
-        objective: heist_phase_objective(snap.kind, snap.phase).to_owned(),
+        objective: if snap.phase == HEIST_PHASE_ACTIVE && rt.guards_total > 0 {
+            format!("Guards remaining: {}/{}", rt.guards_remaining, rt.guards_total)
+        } else if snap.phase == HEIST_PHASE_CRACKING {
+            format!(
+                "{} · Loot bags: {}/3",
+                heist_phase_objective(snap.kind, snap.phase),
+                rt.loot_bags.min(3)
+            )
+        } else {
+            heist_phase_objective(snap.kind, snap.phase).to_owned()
+        },
         phase: snap.phase,
         progress_pct: snap.progress_pct,
         distance_m,
@@ -670,7 +698,27 @@ fn begin_heist_locked(rt: &mut HeistRuntime, kind: u8, players: &[[f32; 3]], par
     rt.dirty = true;
     rt.spawn_pending = true;
     rt.cleanup_pending = false;
+    rt.guards_remaining = 0;
+    rt.guards_total = 0;
+    rt.loot_bags = 0;
+    rt.loot_secured = false;
+    rt.breach_done = false;
     true
+}
+
+/// World-side heist progress published by the spawn/combat loop.
+pub fn publish_heist_world_progress(guards_remaining: u8, guards_total: u8, loot_bags: u8, breach_done: bool, loot_secured: bool) {
+    let mut rt = lock_heist();
+    rt.guards_remaining = guards_remaining;
+    rt.guards_total = guards_total;
+    rt.loot_bags = loot_bags;
+    rt.breach_done = breach_done;
+    rt.loot_secured = loot_secured;
+}
+
+pub fn heist_world_progress() -> (u8, u8, u8, bool, bool) {
+    let rt = lock_heist();
+    (rt.guards_remaining, rt.guards_total, rt.loot_bags, rt.breach_done, rt.loot_secured)
 }
 
 pub fn start_heist(kind: u8, players: &[[f32; 3]], participants: Vec<u32>) -> bool {
@@ -772,8 +820,11 @@ pub fn tick_host_heist(local: &LocalCoopFrame, actions: &mut CoopTickActions) {
         if (HEIST_PHASE_ANNOUNCED..=HEIST_PHASE_ESCAPE).contains(&hz.snap.phase) {
             let dt = 50u32;
             let at_site = any_near(&players, hz.snap.target_pos, HEIST_SITE_RADIUS_M);
-            let cracker = any_near(&players, hz.snap.target_pos, HEIST_CRACK_RADIUS_M);
+            // Rear breach / loot grab only. Sitting in the spawned vehicle is not a crack.
+            let cracker = hz.breach_done && any_near(&players, hz.snap.target_pos, HEIST_CRACK_RADIUS_M);
             let at_drop = any_near(&players, hz.snap.dropoff_pos, HEIST_DROP_RADIUS_M);
+            let guards_cleared = hz.guards_total > 0 && hz.guards_remaining == 0;
+            let loot_secured = hz.loot_secured;
             let health = if local.in_vehicle {
                 local.health_pct.max(1)
             } else {
@@ -796,6 +847,8 @@ pub fn tick_host_heist(local: &LocalCoopFrame, actions: &mut CoopTickActions) {
                 cracker,
                 at_drop,
                 veh_hp,
+                guards_cleared,
+                loot_secured,
             ) {
                 hz.phase_started_ms = now;
                 hz.dirty = true;
@@ -924,18 +977,27 @@ mod tests {
                 ..HeistSnapshot::default()
             };
             let mut crack = 0;
-            assert!(advance_heist_phase(&mut snap, 8_000, &mut crack, 50, false, false, false, 100));
+            assert!(advance_heist_phase(&mut snap, 8_000, &mut crack, 50, false, false, false, 100, true, false));
             assert_eq!(snap.phase, HEIST_PHASE_ACTIVE, "kind {kind}");
-            assert!(advance_heist_phase(&mut snap, 100, &mut crack, 50, true, false, false, 100));
+            assert!(!advance_heist_phase(&mut snap, 100, &mut crack, 50, true, false, false, 100, false, false));
+            assert_eq!(snap.phase, HEIST_PHASE_ACTIVE, "guards still up for kind {kind}");
+            assert!(advance_heist_phase(&mut snap, 100, &mut crack, 50, true, false, false, 100, true, false));
             assert_eq!(snap.phase, HEIST_PHASE_CRACKING, "kind {kind}");
             for _ in 0..300 {
-                let _ = advance_heist_phase(&mut snap, 50, &mut crack, 50, true, true, false, 80);
+                let _ = advance_heist_phase(&mut snap, 50, &mut crack, 50, true, true, false, 80, true, false);
+                if snap.progress_pct >= 100 {
+                    break;
+                }
+            }
+            assert_eq!(snap.phase, HEIST_PHASE_CRACKING, "loot still required for kind {kind}");
+            for _ in 0..4 {
+                let _ = advance_heist_phase(&mut snap, 50, &mut crack, 50, true, true, false, 80, true, true);
                 if snap.phase == HEIST_PHASE_ESCAPE {
                     break;
                 }
             }
             assert_eq!(snap.phase, HEIST_PHASE_ESCAPE, "kind {kind} progress {}", snap.progress_pct);
-            assert!(advance_heist_phase(&mut snap, 100, &mut crack, 50, false, false, true, 80));
+            assert!(advance_heist_phase(&mut snap, 100, &mut crack, 50, false, false, true, 80, true, true));
             assert_eq!(snap.phase, HEIST_PHASE_COMPLETED, "kind {kind}");
             assert_eq!(snap.participants.len(), 2);
             assert_eq!(snap.cut_value, snap.loot_value / 2);
@@ -992,7 +1054,7 @@ mod tests {
             ..HeistSnapshot::default()
         };
         let mut crack = 0;
-        assert!(advance_heist_phase(&mut snap, 10, &mut crack, 20, false, false, false, 100));
+        assert!(advance_heist_phase(&mut snap, 10, &mut crack, 20, false, false, false, 100, true, false));
         assert_eq!(snap.phase, HEIST_PHASE_FAILED);
     }
 

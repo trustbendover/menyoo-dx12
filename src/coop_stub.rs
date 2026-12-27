@@ -2005,6 +2005,10 @@ pub fn take_heist_cleanup_request() -> bool { false }
 #[inline(always)]
 pub fn take_heist_spawn_request() -> Option<HeistSnapshot> { None }
 #[inline(always)]
+pub fn publish_heist_world_progress(_guards_remaining: u8, _guards_total: u8, _loot_bags: u8, _breach_done: bool, _loot_secured: bool) {}
+#[inline(always)]
+pub fn heist_world_progress() -> (u8, u8, u8, bool, bool) { (0, 0, 0, false, false) }
+#[inline(always)]
 pub fn take_heist_payout() -> Option<(u32, u32)> { None }
 #[inline(always)]
 pub fn event_hud_snapshot(_local_pos: [f32; 3]) -> EventHudSnapshot { EventHudSnapshot::default() }

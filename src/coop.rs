@@ -47,7 +47,8 @@ pub use heist::{
     director_interval_min, heist_hud_snapshot, heist_is_active, heist_kind_name, heist_nav_goal,
     heist_teleport_pos,
     reset_heist_session, set_director_enabled, start_heist, take_heist_cleanup_request,
-    take_heist_payout, take_heist_spawn_request, HeistHudSnapshot, HEIST_KIND_CAR, HEIST_KIND_CONVOY,
+    take_heist_payout, take_heist_spawn_request, publish_heist_world_progress, heist_world_progress,
+    HeistHudSnapshot, HeistSnapshot, HEIST_KIND_CAR, HEIST_KIND_CONVOY,
     HEIST_KIND_DROP, HEIST_KIND_RANDOM, HEIST_KIND_VAULT, HEIST_PHASE_ESCAPE,
 };
 
