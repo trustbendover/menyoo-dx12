@@ -27,20 +27,201 @@ function Test-ExtractedPackage([string]$Dir) {
     return (Test-Path -LiteralPath (Join-Path $Dir 'Install-Menyoo.cmd') -PathType Leaf)
 }
 
+function Test-IsMenyooProxyDll([string]$DllPath) {
+    if (-not $DllPath -or -not (Test-Path -LiteralPath $DllPath -PathType Leaf)) { return $false }
+    try {
+        $fi = Get-Item -LiteralPath $DllPath -ErrorAction Stop
+        if ($fi.Length -gt 32MB -or $fi.Length -lt 16) { return $false }
+        try {
+            $vi = $fi.VersionInfo
+            if ($vi) {
+                if (($vi.ProductName -and ($vi.ProductName -match '(?i)Menyoo\s*DX12')) -or
+                    ($vi.InternalName -and ($vi.InternalName -ieq 'menyoo_dx12_proxy')) -or
+                    ($vi.FileDescription -and ($vi.FileDescription -match '(?i)Menyoo\s*DX12'))) {
+                    return $true
+                }
+            }
+        } catch {}
+        $fs = [System.IO.File]::Open($DllPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+        try {
+            $len = [int]$fs.Length
+            $bytes = New-Object byte[] $len
+            $offset = 0
+            while ($offset -lt $len) {
+                $n = $fs.Read($bytes, $offset, ($len - $offset))
+                if ($n -le 0) { break }
+                $offset += $n
+            }
+        } finally {
+            $fs.Dispose()
+        }
+        $ascii = [System.Text.Encoding]::ASCII.GetString($bytes, 0, $offset)
+        if (($ascii.IndexOf('MenyooDX12ProxyMarker', [System.StringComparison]::Ordinal) -ge 0) -or
+            ($ascii.IndexOf('menyoo_proxy.log', [System.StringComparison]::Ordinal) -ge 0) -or
+            ($ascii.IndexOf('menyoo_dx12_proxy', [System.StringComparison]::Ordinal) -ge 0)) {
+            return $true
+        }
+        $evenLen = $offset - ($offset % 2)
+        if ($evenLen -ge 22) {
+            $utf16 = [System.Text.Encoding]::Unicode.GetString($bytes, 0, $evenLen)
+            if (($utf16.IndexOf('Menyoo DX12', [System.StringComparison]::Ordinal) -ge 0) -or
+                ($utf16.IndexOf('menyoo_dx12_proxy', [System.StringComparison]::Ordinal) -ge 0)) {
+                return $true
+            }
+        }
+        return $false
+    } catch {
+        return $false
+    }
+}
+
+function Test-RealRunnerFolder([string]$Dir) {
+    if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
+    foreach ($name in @('larp.exe', 'larp-znver5.exe', 'vodka.exe', 'game_scarlett_master.exe', 'lmb.toml', 'larp_runtime.dll')) {
+        if (Test-Path -LiteralPath (Join-Path $Dir $name)) { return $true }
+    }
+    $parent = Split-Path -Parent $Dir
+    if ($parent) {
+        foreach ($name in @('larp.exe', 'larp-znver5.exe', 'vodka.exe', 'game_scarlett_master.exe', 'lmb.toml', 'larp_runtime.dll')) {
+            if (Test-Path -LiteralPath (Join-Path $parent $name)) { return $true }
+        }
+    }
+    return $false
+}
+
+function Read-TrimmedFile([string]$Path) {
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+    try { return (Get-Content -LiteralPath $Path -Raw -ErrorAction Stop).Trim() } catch { return '' }
+}
+
+function Get-InstallMode([string]$RunnerDir) {
+    foreach ($rel in @('mods\menyooStuff\install_mode.txt', 'menyooStuff\install_mode.txt')) {
+        $raw = (Read-TrimmedFile (Join-Path $RunnerDir $rel)).ToLowerInvariant()
+        if ($raw -eq 'trainer' -or $raw -eq 'online' -or $raw -eq 'both') { return $raw }
+    }
+    if ((Split-Path -Leaf $RunnerDir) -ieq 'mods') {
+        $parent = Split-Path -Parent $RunnerDir
+        foreach ($rel in @('mods\menyooStuff\install_mode.txt', 'menyooStuff\install_mode.txt')) {
+            $raw = (Read-TrimmedFile (Join-Path $parent $rel)).ToLowerInvariant()
+            if ($raw -eq 'trainer' -or $raw -eq 'online' -or $raw -eq 'both') { return $raw }
+        }
+    }
+    return 'both'
+}
+
+function Get-ProxyRelPath([string]$RunnerDir) {
+    if (-not $RunnerDir -or -not (Test-Path -LiteralPath $RunnerDir -PathType Container)) { return '' }
+    $leafIsMods = ((Split-Path -Leaf $RunnerDir) -ieq 'mods')
+
+    foreach ($rel in @('mods\menyooStuff\install_proxy.txt', 'menyooStuff\install_proxy.txt')) {
+        $raw = Read-TrimmedFile (Join-Path $RunnerDir $rel)
+        if (-not $raw) { continue }
+        if ($raw -ieq 'version.dll') { return 'version.dll' }
+        if ($raw -ieq 'dxgi.dll') { return 'dxgi.dll' }
+        if ($raw -ieq 'mods\MenyooDX12.dll' -or $raw -ieq 'mods\menyoo.dll' -or $raw -ieq 'MenyooDX12.dll') {
+            if ($leafIsMods) { return 'MenyooDX12.dll' }
+            return 'mods\MenyooDX12.dll'
+        }
+    }
+
+    foreach ($rel in @('mods\menyooStuff\.menyoo_mods_installed', 'menyooStuff\.menyoo_mods_installed')) {
+        $marker = Join-Path $RunnerDir $rel
+        if (Test-Path -LiteralPath $marker -PathType Leaf) {
+            $mval = Read-TrimmedFile $marker
+            if ($leafIsMods) { return 'MenyooDX12.dll' }
+            if ($mval -like 'mods\*') { return $mval }
+            return 'mods\MenyooDX12.dll'
+        }
+    }
+    if (Test-Path -LiteralPath (Join-Path $RunnerDir 'menyooStuff\.menyoo_version_installed') -PathType Leaf) {
+        return 'version.dll'
+    }
+    if (Test-Path -LiteralPath (Join-Path $RunnerDir 'menyooStuff\.menyoo_dxgi_installed') -PathType Leaf) {
+        return 'dxgi.dll'
+    }
+
+    $modsDll = if ($leafIsMods) { Join-Path $RunnerDir 'MenyooDX12.dll' } else { Join-Path $RunnerDir 'mods\MenyooDX12.dll' }
+    if ((Test-Path -LiteralPath $modsDll -PathType Leaf) -and (Test-IsMenyooProxyDll $modsDll)) {
+        if ($leafIsMods) { return 'MenyooDX12.dll' }
+        return 'mods\MenyooDX12.dll'
+    }
+    $verDll = Join-Path $RunnerDir 'version.dll'
+    if ((Test-Path -LiteralPath $verDll -PathType Leaf) -and (Test-IsMenyooProxyDll $verDll)) { return 'version.dll' }
+    $dxgiDll = Join-Path $RunnerDir 'dxgi.dll'
+    if ((Test-Path -LiteralPath $dxgiDll -PathType Leaf) -and (Test-IsMenyooProxyDll $dxgiDll)) { return 'dxgi.dll' }
+
+    if (-not (Test-RealRunnerFolder $RunnerDir)) { return '' }
+    if ($leafIsMods) { return 'MenyooDX12.dll' }
+    if (Test-Path -LiteralPath (Join-Path $RunnerDir 'mods') -PathType Container) { return 'mods\MenyooDX12.dll' }
+    if ((Test-Path -LiteralPath $dxgiDll -PathType Leaf) -and -not (Test-IsMenyooProxyDll $dxgiDll)) {
+        if ((Test-Path -LiteralPath $verDll -PathType Leaf) -and -not (Test-IsMenyooProxyDll $verDll)) { return '' }
+        return 'version.dll'
+    }
+    return 'dxgi.dll'
+}
+
+function Get-ProxyDest([string]$RunnerDir) {
+    $rel = Get-ProxyRelPath $RunnerDir
+    if (-not $rel) { return '' }
+    return (Join-Path $RunnerDir $rel)
+}
+
+function Get-StuffDir([string]$RunnerDir) {
+    $rel = Get-ProxyRelPath $RunnerDir
+    if ($rel -like 'mods\*' -or (Split-Path -Leaf $RunnerDir) -ieq 'mods') {
+        if ((Split-Path -Leaf $RunnerDir) -ieq 'mods') { return (Join-Path $RunnerDir 'menyooStuff') }
+        return (Join-Path $RunnerDir 'mods\menyooStuff')
+    }
+    return (Join-Path $RunnerDir 'menyooStuff')
+}
+
+function Resolve-ModeProxyDll([string]$PkgRoot, [string]$ModeKey, [string]$ProxyRelPath) {
+    $mode = 'both'
+    if ($ModeKey) {
+        $norm = $ModeKey.Trim().ToLowerInvariant()
+        if ($norm -eq 'trainer' -or $norm -eq 'online' -or $norm -eq 'both') { $mode = $norm }
+    }
+    $leaf = [System.IO.Path]::GetFileName($ProxyRelPath)
+    if ($leaf -ieq 'version.dll') {
+        $modeVer = Join-Path $PkgRoot ("bins\{0}\version.dll" -f $mode)
+        if (Test-Path -LiteralPath $modeVer -PathType Leaf) { return $modeVer }
+        $bothVer = Join-Path $PkgRoot 'bins\both\version.dll'
+        if (Test-Path -LiteralPath $bothVer -PathType Leaf) { return $bothVer }
+        return ''
+    }
+    if ($leaf -ieq 'MenyooDX12.dll' -or $ProxyRelPath -like 'mods\*') {
+        $modeAsi = Join-Path $PkgRoot ("bins\{0}\MenyooDX12.dll" -f $mode)
+        if (Test-Path -LiteralPath $modeAsi -PathType Leaf) { return $modeAsi }
+        $bothAsi = Join-Path $PkgRoot 'bins\both\MenyooDX12.dll'
+        if (Test-Path -LiteralPath $bothAsi -PathType Leaf) { return $bothAsi }
+        return ''
+    }
+    $modeDxgi = Join-Path $PkgRoot ("bins\{0}\dxgi.dll" -f $mode)
+    if ($mode -ne 'both' -and (Test-Path -LiteralPath $modeDxgi -PathType Leaf)) { return $modeDxgi }
+    $rootDll = Join-Path $PkgRoot 'dxgi.dll'
+    if ($mode -eq 'both' -and (Test-Path -LiteralPath $rootDll -PathType Leaf)) { return $rootDll }
+    if (Test-Path -LiteralPath $modeDxgi -PathType Leaf) { return $modeDxgi }
+    if (Test-Path -LiteralPath $rootDll -PathType Leaf) { return $rootDll }
+    return ''
+}
+
 function Test-RunnerInstall([string]$Dir) {
     if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
+    if (Test-ExtractedPackage $Dir) { return $false }
     foreach ($rel in @(
         'menyooStuff\.menyoo_dxgi_installed',
         'menyooStuff\.menyoo_version_installed',
         'menyooStuff\.menyoo_mods_installed',
         'mods\menyooStuff\.menyoo_mods_installed',
+        'menyooStuff\install_proxy.txt',
+        'mods\menyooStuff\install_proxy.txt',
         'menyooStuff\version.txt',
-        'mods\menyooStuff\version.txt',
-        'dxgi.dll',
-        'mods\MenyooDX12.dll'
+        'mods\menyooStuff\version.txt'
     )) {
         if (Test-Path -LiteralPath (Join-Path $Dir $rel)) { return $true }
     }
+    $dest = Get-ProxyDest $Dir
+    if ($dest -and (Test-Path -LiteralPath $dest -PathType Leaf) -and (Test-IsMenyooProxyDll $dest)) { return $true }
     return $false
 }
 
@@ -48,7 +229,23 @@ function Add-Target([System.Collections.Generic.List[string]]$List, [string]$Dir
     if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return }
     try { $full = (Resolve-Path -LiteralPath $Dir).Path.TrimEnd('\') } catch { return }
     if (Test-ExtractedPackage $full) { return }
-    if (-not $List.Contains($full)) { [void]$List.Add($full) }
+    foreach ($existing in $List) {
+        if ($existing -ieq $full) { return }
+    }
+    [void]$List.Add($full)
+}
+
+function Select-UniqueProxyTargets([string[]]$Dirs) {
+    $out = New-Object System.Collections.Generic.List[string]
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($dir in @($Dirs)) {
+        if (-not $dir) { continue }
+        $dest = Get-ProxyDest $dir
+        if (-not $dest) { continue }
+        try { $destFull = [System.IO.Path]::GetFullPath($dest) } catch { continue }
+        if ($seen.Add($destFull)) { [void]$out.Add($dir) }
+    }
+    return @($out)
 }
 
 function Get-UpdateTargets {
@@ -64,11 +261,11 @@ function Get-UpdateTargets {
         foreach ($rel in @('bin', 'mods', '')) {
             $cand = if ($rel) { Join-Path $lmb $rel } else { $lmb }
             if (Test-RunnerInstall $cand) { Add-Target $installed $cand }
-            elseif (Test-Path -LiteralPath $cand -PathType Container) { Add-Target $found $cand }
+            elseif ((Test-Path -LiteralPath $cand -PathType Container) -and (Test-RealRunnerFolder $cand)) { Add-Target $found $cand }
         }
         $vodka = Join-Path $env:LOCALAPPDATA 'AmericasLauncher\sources\vodka\target\release'
         if (Test-RunnerInstall $vodka) { Add-Target $installed $vodka }
-        elseif (Test-Path -LiteralPath $vodka -PathType Container) { Add-Target $found $vodka }
+        elseif ((Test-Path -LiteralPath $vodka -PathType Container) -and (Test-RealRunnerFolder $vodka)) { Add-Target $found $vodka }
         $sources = Join-Path $env:LOCALAPPDATA 'AmericasLauncher\sources'
         if (Test-Path -LiteralPath $sources -PathType Container) {
             Get-ChildItem -LiteralPath $sources -Directory -ErrorAction SilentlyContinue | ForEach-Object {
@@ -89,54 +286,44 @@ function Get-UpdateTargets {
             . $detect
             if (Get-Command Find-LmbInstallTargets -ErrorAction SilentlyContinue) {
                 foreach ($d in @(Find-LmbInstallTargets)) {
-                    if (Test-RunnerInstall $d) { Add-Target $installed $d } else { Add-Target $found $d }
+                    if (Test-RunnerInstall $d) { Add-Target $installed $d }
+                    elseif (Test-RealRunnerFolder $d) { Add-Target $found $d }
                 }
             }
             if (Get-Command Find-AmericasLauncherInstallTargets -ErrorAction SilentlyContinue) {
                 foreach ($at in @(Find-AmericasLauncherInstallTargets)) {
-                    $dir = if ($at.Dir) { [string]$at.Dir } else { [string]$at }
+                    $dir = ''
+                    if ($at -and $at.Dir) { $dir = [string]$at.Dir } elseif ($at) { $dir = [string]$at }
                     if (Test-RunnerInstall $dir) { Add-Target $installed $dir }
                 }
             }
         } catch {}
     }
 
-    if ($installed.Count -gt 0) { return @($installed) }
-    return @($found)
+    if ($installed.Count -gt 0) { return @(Select-UniqueProxyTargets @($installed)) }
+    return @(Select-UniqueProxyTargets @($found))
 }
 
-function Get-StuffDir([string]$RunnerDir) {
-    $modsDll = Join-Path $RunnerDir 'mods\MenyooDX12.dll'
-    $modsStuff = Join-Path $RunnerDir 'mods\menyooStuff'
-    if ((Test-Path -LiteralPath $modsStuff -PathType Container) -or (Test-Path -LiteralPath $modsDll -PathType Leaf)) {
-        return $modsStuff
+function Get-RunningRunnerNames {
+    $names = New-Object System.Collections.Generic.List[string]
+    foreach ($procName in @('larp', 'larp-znver5', 'vodka', 'game_scarlett_master')) {
+        $procs = @(Get-Process -Name $procName -ErrorAction SilentlyContinue)
+        if ($procs.Count -gt 0 -and -not $names.Contains($procName)) { [void]$names.Add($procName) }
     }
-    if ((Split-Path -Leaf $RunnerDir) -ieq 'mods') {
-        return (Join-Path $RunnerDir 'menyooStuff')
-    }
-    return (Join-Path $RunnerDir 'menyooStuff')
+    return @($names)
 }
 
-function Get-ProxyDest([string]$RunnerDir) {
-    if ((Split-Path -Leaf $RunnerDir) -ieq 'mods') {
-        return (Join-Path $RunnerDir 'MenyooDX12.dll')
+function Wait-ForRunnerClosed {
+    $running = @(Get-RunningRunnerNames)
+    if ($running.Count -eq 0) { return }
+    Write-Info ("  [!] Close the running game/runner before replacing DLLs: {0}" -f ($running -join ', ')) 'Yellow'
+    if ($env:MENYOO_NO_PAUSE) {
+        throw ("Runner is still running ({0}). Close it and re-run Update-Menyoo.cmd." -f ($running -join ', '))
     }
-    $modsDll = Join-Path $RunnerDir 'mods\MenyooDX12.dll'
-    if (Test-Path -LiteralPath $modsDll -PathType Leaf) { return $modsDll }
-    $versionDll = Join-Path $RunnerDir 'version.dll'
-    if ((Test-Path -LiteralPath $versionDll -PathType Leaf) -and -not (Test-Path -LiteralPath (Join-Path $RunnerDir 'dxgi.dll') -PathType Leaf)) {
-        return $versionDll
-    }
-    return (Join-Path $RunnerDir 'dxgi.dll')
-}
-
-function Copy-IfMissing([string]$Src, [string]$Dst) {
-    if ((Test-Path -LiteralPath $Src -PathType Leaf) -and -not (Test-Path -LiteralPath $Dst -PathType Leaf)) {
-        $parent = Split-Path -Parent $Dst
-        if ($parent -and -not (Test-Path -LiteralPath $parent -PathType Container)) {
-            New-Item -ItemType Directory -Path $parent -Force | Out-Null
-        }
-        Copy-Item -LiteralPath $Src -Destination $Dst
+    [void](Read-Host '  Close it completely, then press Enter to continue')
+    $running = @(Get-RunningRunnerNames)
+    if ($running.Count -gt 0) {
+        throw ("Runner is still running ({0}). Close it and re-run Update-Menyoo.cmd." -f ($running -join ', '))
     }
 }
 
@@ -151,7 +338,9 @@ function Find-MigratedFile([string]$Name, [string]$DestStuff) {
     foreach ($dir in $cands) {
         if (-not $dir) { continue }
         try {
-            if ((Resolve-Path -LiteralPath $dir -ErrorAction SilentlyContinue).Path -ieq (Resolve-Path -LiteralPath $DestStuff -ErrorAction SilentlyContinue).Path) { continue }
+            $srcFull = (Resolve-Path -LiteralPath $dir -ErrorAction SilentlyContinue).Path
+            $dstFull = (Resolve-Path -LiteralPath $DestStuff -ErrorAction SilentlyContinue).Path
+            if ($srcFull -and $dstFull -and ($srcFull -ieq $dstFull)) { continue }
         } catch {}
         $src = Join-Path $dir $Name
         if (Test-Path -LiteralPath $src -PathType Leaf) { return $src }
@@ -160,10 +349,32 @@ function Find-MigratedFile([string]$Name, [string]$DestStuff) {
 }
 
 function Update-Runner([string]$RunnerDir, [string]$PkgRoot, [string]$Tag) {
+    $rel = Get-ProxyRelPath $RunnerDir
+    if (-not $rel) { throw "No safe Menyoo proxy destination in '$RunnerDir'." }
+    $proxy = Join-Path $RunnerDir $rel
     $stuff = Get-StuffDir $RunnerDir
-    $proxy = Get-ProxyDest $RunnerDir
-    $srcDll = Join-Path $PkgRoot 'dxgi.dll'
-    if (-not (Test-Path -LiteralPath $srcDll -PathType Leaf)) { throw "Downloaded package is missing dxgi.dll." }
+    $mode = Get-InstallMode $RunnerDir
+    $srcDll = Resolve-ModeProxyDll $PkgRoot $mode $rel
+    if (-not $srcDll -or -not (Test-Path -LiteralPath $srcDll -PathType Leaf)) {
+        throw "Downloaded package is missing the $mode proxy for $rel."
+    }
+    $srcLeaf = [System.IO.Path]::GetFileName($srcDll)
+    $dstLeaf = [System.IO.Path]::GetFileName($proxy)
+    if ($dstLeaf -ieq 'version.dll' -and $srcLeaf -ieq 'dxgi.dll') {
+        throw "Refusing to copy dxgi.dll onto version.dll."
+    }
+    if ($dstLeaf -ieq 'MenyooDX12.dll' -and $srcLeaf -ieq 'dxgi.dll') {
+        throw "Refusing to copy dxgi.dll onto MenyooDX12.dll."
+    }
+
+    if (Test-Path -LiteralPath $proxy -PathType Leaf) {
+        if (-not (Test-IsMenyooProxyDll $proxy)) {
+            throw "Refusing to overwrite third-party proxy '$proxy'."
+        }
+    } elseif (-not (Test-RealRunnerFolder $RunnerDir) -and -not (Test-RunnerInstall $RunnerDir)) {
+        throw "Refusing to create a proxy in '$RunnerDir' because it is not a Menyoo runner install."
+    }
+
     $proxyParent = Split-Path -Parent $proxy
     if ($proxyParent -and -not (Test-Path -LiteralPath $proxyParent -PathType Container)) {
         New-Item -ItemType Directory -Path $proxyParent -Force | Out-Null
@@ -173,7 +384,7 @@ function Update-Runner([string]$RunnerDir, [string]$PkgRoot, [string]$Tag) {
     }
 
     Copy-Item -LiteralPath $srcDll -Destination $proxy -Force
-    Write-Info "  [Update] Proxy DLL -> $proxy" 'Green'
+    Write-Info "  [Update] $mode $srcLeaf -> $proxy" 'Green'
 
     foreach ($keep in @('menyooConfig.ini', 'rvas.json', 'names.json')) {
         $dst = Join-Path $stuff $keep
@@ -204,8 +415,16 @@ function Update-Runner([string]$RunnerDir, [string]$PkgRoot, [string]$Tag) {
     $pkgUpdater = Join-Path $PkgRoot 'Update-Menyoo.cmd'
     if (-not (Test-Path -LiteralPath $pkgUpdater -PathType Leaf)) { $pkgUpdater = Join-Path $PkgRoot 'scripts\Update-Menyoo.cmd' }
     if (Test-Path -LiteralPath $pkgUpdater -PathType Leaf) {
-        Copy-Item -LiteralPath $pkgUpdater -Destination (Join-Path $RunnerDir 'Update-Menyoo.cmd') -Force
+        $updaterDst = Join-Path $RunnerDir 'Update-Menyoo.cmd'
+        if ((Split-Path -Leaf $RunnerDir) -ieq 'mods') {
+            $updaterDst = Join-Path (Split-Path -Parent $RunnerDir) 'Update-Menyoo.cmd'
+        }
+        Copy-Item -LiteralPath $pkgUpdater -Destination $updaterDst -Force
     }
+    if (-not (Test-Path -LiteralPath (Join-Path $stuff 'install_mode.txt') -PathType Leaf)) {
+        Set-Content -LiteralPath (Join-Path $stuff 'install_mode.txt') -Value $mode -Encoding ASCII
+    }
+    Set-Content -LiteralPath (Join-Path $stuff 'install_proxy.txt') -Value $rel -Encoding ASCII
     Set-Content -LiteralPath (Join-Path $stuff 'version.txt') -Value $Tag -Encoding ASCII
     Write-Info "  [Update] $RunnerDir is now $Tag. Config, saves, outfits, loadouts, plugins, scripts, rvas.json, and names.json were preserved." 'Green'
 }
@@ -248,7 +467,7 @@ if ($targets.Count -eq 1) {
     }
     Write-Info '   [A] Update all of them' 'Green'
     $pick = (Read-Host '  Press Enter for [1], a number, or [A]').Trim()
-    if ($pick -ieq 'A') { $chosen = @($targets) }
+    if ($pick -ieq 'A') { $chosen = @(Select-UniqueProxyTargets @($targets)) }
     elseif (-not $pick) { $chosen = @($targets[0]) }
     elseif (($pick -match '^\d+$') -and ([int]$pick -ge 1) -and ([int]$pick -le $targets.Count)) { $chosen = @($targets[[int]$pick - 1]) }
     else { throw 'No runner folder selected.' }
@@ -261,6 +480,8 @@ if ($targets.Count -eq 1) {
     if (Test-ExtractedPackage $typed) { throw 'That folder is an extracted Release ZIP, not a game runner. Choose the LMB or Vodka folder instead.' }
     $chosen = @((Resolve-Path -LiteralPath $typed).Path)
 }
+
+Wait-ForRunnerClosed
 
 $tmp = Join-Path $env:TEMP ("MenyooDX12_Update_" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
