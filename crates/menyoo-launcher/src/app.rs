@@ -462,7 +462,7 @@ impl MenyooLauncherApp {
             #[cfg(windows)]
             {
                 let _ = std::process::Command::new("cmd.exe")
-                    .args(["/C", "start", "", "https://github.com/joeplenty/menyoo-dx12/releases/latest"])
+                    .args(["/C", "start", "", "https://github.com/trustbendover/menyoo-dx12/releases/latest"])
                     .spawn();
             }
             self.set_toast(

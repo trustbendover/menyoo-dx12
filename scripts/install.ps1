@@ -384,7 +384,7 @@ function Test-IsRunningInsideZipTemp {
 }
 
 function Throw-MissingDxgiDiagnosis {
-    $releasesUrl = "https://github.com/joeplenty/menyoo-dx12/releases/latest"
+    $releasesUrl = "https://github.com/trustbendover/menyoo-dx12/releases/latest"
     if (Test-IsRunningInsideZipTemp) {
         Write-Host ""
         Write-Host "  ==========================================================================" -ForegroundColor Red
@@ -1475,17 +1475,8 @@ credited in the menu footer bar.
         $existingCount = 0
         $existingSchema = 0
         if (-not $needInstallRvas) {
-            $existingTxt    = Get-Content -LiteralPath $rvasDst -Raw -ErrorAction SilentlyContinue
             $existingCount  = Get-PopulatedRvaCount $rvasDst
             $existingSchema = Get-RvaSchemaVersion $rvasDst
-            if (-not $existingTxt -or ($existingTxt -match '"main_tick_callsite"\s*:\s*"?0x0+"?(?=[,\s\}])') -or $existingCount -eq 0) {
-                $needInstallRvas = $true
-                Write-Host "[Schema] Replacing empty template rvas.json with working Release rvas.json..." -ForegroundColor Yellow
-            } elseif (($bundledSchema -gt $existingSchema) -or ($bundledCount -gt $existingCount)) {
-                $needInstallRvas = $true
-                $isUpgrade = $true
-                Copy-Item -LiteralPath $rvasDst -Destination "$rvasDst.bak" -Force
-            }
         }
         if ($needInstallRvas) {
             Copy-Item -LiteralPath $bundledRvas -Destination $rvasDst -Force
@@ -1537,14 +1528,6 @@ credited in the menu footer bar.
         $existingNamesCount = 0
         if (-not $needInstallNames) {
             $existingNamesCount = Get-PopulatedNamesCount $namesDst
-            if ($existingNamesCount -eq 0 -and $bundledNamesCount -gt 0) {
-                $needInstallNames = $true
-                Write-Host "[Names] Replacing empty template names.json with Release names.json..." -ForegroundColor Yellow
-            } elseif ($bundledNamesCount -gt $existingNamesCount) {
-                $needInstallNames = $true
-                $isNamesUpgrade = $true
-                Copy-Item -LiteralPath $namesDst -Destination "$namesDst.bak" -Force
-            }
         }
         if ($needInstallNames) {
             Copy-Item -LiteralPath $bundledNames -Destination $namesDst -Force
@@ -4431,43 +4414,26 @@ function Sync-OptionalChaosPack([string]$PkgRoot, [string]$StuffDir, [bool]$Inst
 
 function Write-UpdateMenyooCmd([string]$DstPath) {
     if (-not $DstPath) { return }
-    $cmdBody = @(
-        '@echo off',
-        'title Menyoo DX12 - 1-Click Auto-Updater',
-        '(',
-        '    if exist "%~dp0scripts\install.ps1" (',
-        '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install.ps1" -Update %*',
-        '    ) else if exist "%~dp0mods\menyooStuff\install.ps1" (',
-        '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0mods\menyooStuff\install.ps1" -Update -GameDir "%~dp0." %*',
-        '    ) else if exist "%~dp0menyooStuff\install.ps1" (',
-        '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0menyooStuff\install.ps1" -Update -GameDir "%~dp0." %*',
-        '    ) else if exist "%~dp0install.ps1" (',
-        '        powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" -Update %*',
-        '    ) else (',
-        '        echo.',
-        '        echo [!] Could not locate scripts\install.ps1 or menyooStuff\install.ps1 next to Update-Menyoo.cmd.',
-        '        echo     Download the latest Release .zip from https://github.com/joeplenty/menyoo-dx12/releases/latest',
-        '        cmd /c exit 1',
-        '    )',
-        '    if errorlevel 1 (',
-        '        echo.',
-        '        echo Updater stopped with an error. Check the message above.',
-        '        echo.',
-        '        if not defined MENYOO_NO_PAUSE pause',
-        '        exit /b 1',
-        '    ) else (',
-        '        echo.',
-        '        if not defined MENYOO_NO_PAUSE pause',
-        '        exit /b 0',
-        '    )',
-        ')'
-    ) -join "`r`n"
-    [System.IO.File]::WriteAllText($DstPath, ($cmdBody + "`r`n"), [System.Text.Encoding]::ASCII)
+    $srcCmd = @(
+        (Join-Path $PSScriptRoot "Update-Menyoo.cmd"),
+        (Join-Path $RepoRoot "scripts\Update-Menyoo.cmd"),
+        (Join-Path $RepoRoot "Update-Menyoo.cmd"),
+        (Join-Path (Split-Path -Parent $PSScriptRoot) "Update-Menyoo.cmd"),
+        $DstPath
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    if (-not $srcCmd) {
+        throw "Could not find the self-contained Update-Menyoo.cmd to install beside '$DstPath'."
+    }
+    $srcFull = [System.IO.Path]::GetFullPath($srcCmd)
+    $dstFull = [System.IO.Path]::GetFullPath($DstPath)
+    if ($srcFull -ine $dstFull) {
+        Copy-Item -LiteralPath $srcCmd -Destination $DstPath -Force
+    }
 }
 
 function Test-OfficialMenyooReleaseUrl([string]$Url) {
     if (-not $Url) { return $false }
-    return ($Url -match '^https://github\.com/joeplenty/menyoo-dx12/releases/download/[^/\s]+/Menyoo-DX12-v\d+\.\d+\.\d+-Windows-x64\.zip$')
+    return ($Url -match '^https://github\.com/trustbendover/menyoo-dx12/releases/download/[^/\s]+/Menyoo-DX12-v\d+\.\d+\.\d+-Windows-x64\.zip$')
 }
 
 function Find-ExtractedMenyooPackageRoot([string]$ExtractDir) {
@@ -4653,14 +4619,16 @@ function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
 
     $isDevCheckout = (Test-Path -LiteralPath (Join-Path $RepoRoot "Cargo.toml") -PathType Leaf) -and
                      (Test-Path -LiteralPath (Join-Path $RepoRoot "proxy\Cargo.toml") -PathType Leaf)
+    $isExtractedPackage = Test-Path -LiteralPath (Join-Path $RepoRoot "Install-Menyoo.cmd") -PathType Leaf
     $hasSelfMarker = (Test-Path -LiteralPath (Join-Path $RepoRoot "menyooStuff\.menyoo_dxgi_installed") -PathType Leaf) -or (Test-HasMenyooInstall $RepoRoot)
-    $isRunnerSelfMode = [bool]$resolvedTarget -or ((-not $isDevCheckout) -and (-not (Test-Path -LiteralPath (Join-Path $RepoRoot "Install-Menyoo.cmd") -PathType Leaf)) -and $hasSelfMarker)
+    # An extracted Release ZIP is a package, not the user's LMB / Vodka install.
+    $isRunnerSelfMode = [bool]$resolvedTarget -or ((-not $isDevCheckout) -and (-not $isExtractedPackage) -and $hasSelfMarker)
     if ($isRunnerSelfMode -and (-not $resolvedTarget)) {
         $resolvedTarget = $RepoRoot
     }
 
     $localVer = Get-LocalMenyooVersion $resolvedTarget
-    $apiUrl = "https://api.github.com/repos/joeplenty/menyoo-dx12/releases/latest"
+    $apiUrl = "https://api.github.com/repos/trustbendover/menyoo-dx12/releases/latest"
     $headers = @{
         "User-Agent" = "Menyoo-DX12-Updater"
         "Accept"     = "application/vnd.github+json"
@@ -4669,12 +4637,12 @@ function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
     try {
         $release = Invoke-RestMethod -Uri $apiUrl -Headers $headers -Method Get -TimeoutSec 20 -ErrorAction Stop
     } catch {
-        throw "Could not reach GitHub Releases API ($apiUrl): $($_.Exception.Message). Check your internet connection or download manually from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+        throw "Could not reach GitHub Releases API ($apiUrl): $($_.Exception.Message). Check your internet connection or download manually from https://github.com/trustbendover/menyoo-dx12/releases/latest."
     }
 
     $latestTag = "$($release.tag_name)".Trim()
     if (-not $latestTag) {
-        throw "GitHub Releases API returned an empty release tag. Download manually from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+        throw "GitHub Releases API returned an empty release tag. Download manually from https://github.com/trustbendover/menyoo-dx12/releases/latest."
     }
 
     Write-Host "  Current version : $localVer" -ForegroundColor White
@@ -4705,7 +4673,7 @@ function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
     $assetSizeMb = if ($asset[0].size -gt 0) { [math]::Round($asset[0].size / 1MB, 1) } else { 0 }
 
     if (-not (Test-OfficialMenyooReleaseUrl $downloadUrl)) {
-        throw "Refusing to download from non-official URL: '$downloadUrl'. Official releases are hosted strictly under https://github.com/joeplenty/menyoo-dx12/releases/download/."
+        throw "Refusing to download from non-official URL: '$downloadUrl'. Official releases are hosted strictly under https://github.com/trustbendover/menyoo-dx12/releases/download/."
     }
 
     # Stage download strictly in a temporary folder (preferring same drive as target/repo, fallback %TEMP%).
@@ -4748,7 +4716,7 @@ function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
 
         $pkgRoot = Find-ExtractedMenyooPackageRoot $extractDir
         if (-not $pkgRoot) {
-            throw "Extracted archive does not contain 'dxgi.dll'! Windows Defender / your antivirus may have quarantined 'dxgi.dll' during extraction, or the download was truncated. Check Windows Security -> Protection history, or download manually from https://github.com/joeplenty/menyoo-dx12/releases/latest."
+            throw "Extracted archive does not contain 'dxgi.dll'! Windows Defender / your antivirus may have quarantined 'dxgi.dll' during extraction, or the download was truncated. Check Windows Security -> Protection history, or download manually from https://github.com/trustbendover/menyoo-dx12/releases/latest."
         }
         $integrity = Test-ExtractedMenyooPackageIntegrity $pkgRoot
         if (-not $integrity.Ok) {
@@ -4761,9 +4729,9 @@ function Invoke-MenyooUpdate([string]$TargetRunnerDir = "") {
             return
         }
 
-        if (-not $isDevCheckout) {
-            Sync-ExtractedPackageIntoDir $pkgRoot $RepoRoot $latestTag
-        } else {
+        if ($isExtractedPackage) {
+            Write-Host "  [Info] Running from an extracted Release folder -- updating the installed runner, not this folder." -ForegroundColor Yellow
+        } elseif ($isDevCheckout) {
             Write-Host "  [Info] Running from a source checkout -- skipping self-overwrite of repo root." -ForegroundColor Yellow
         }
 
