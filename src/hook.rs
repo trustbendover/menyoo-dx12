@@ -54506,8 +54506,19 @@ struct Vec4Aligned([f32; 4]);
 struct WepCompReqBuf([u8; 0x290]);
 
 /// Sets a live map/GPS waypoint & triggers real radar route building via `set_new_waypoint`.
+/// When that RVA is missing, falls back to the native objective blip used by co-op heists and races.
 fn apply_set_new_waypoint(base: u64, rvas: &RvaTable, pos: [f32; 3]) {
-    if rvas.fn_set_new_waypoint == 0 || !pos.iter().all(|v| v.is_finite()) {
+    if !pos.iter().all(|v| v.is_finite()) {
+        return;
+    }
+    if rvas.fn_set_new_waypoint == 0 {
+        #[cfg(feature = "coop")]
+        {
+            if let Ok(mut slot) = COOP_SHARED_OBJECTIVE.lock() {
+                *slot = Some(pos);
+            }
+            place_coop_objective_blip(base, rvas, pos, "Shared Waypoint");
+        }
         return;
     }
     let p1 = Vec4Aligned([pos[0], pos[1], pos[2], 0.0]);
@@ -54523,6 +54534,15 @@ fn apply_set_new_waypoint(base: u64, rvas: &RvaTable, pos: [f32; 3]) {
 /// Clears the active map/GPS waypoint cleanly via verified 0-arg `MAP::SET_WAYPOINT_OFF`
 /// (`fn_set_waypoint_off`, zero scene-load side effects!).
 fn apply_clear_waypoint(base: u64, rvas: &RvaTable) {
+    #[cfg(feature = "coop")]
+    {
+        if let Ok(mut slot) = COOP_SHARED_OBJECTIVE.lock() {
+            *slot = None;
+        }
+        if !COOP_OBJECTIVE_FROM_ACTIVITY.load(Ordering::Acquire) {
+            clear_coop_objective_blip(base, rvas);
+        }
+    }
     if rvas.fn_set_waypoint_off == 0 {
         return;
     }
@@ -86839,86 +86859,203 @@ fn apply_coop_event_world(base: u64, rvas: &RvaTable) {
     }
 }
 
+/// Shared waypoint kept when `set_new_waypoint` is unavailable.
+#[cfg(feature = "coop")]
+static COOP_SHARED_OBJECTIVE: Mutex<Option<[f32; 3]>> = Mutex::new(None);
+#[cfg(feature = "coop")]
+static COOP_OBJECTIVE_FROM_ACTIVITY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "coop")]
+static COOP_OBJ_NAV_BLIP: AtomicI32 = AtomicI32::new(0);
+#[cfg(feature = "coop")]
+static COOP_OBJ_NAV_CTX: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "coop")]
+static COOP_OBJ_NAV_LAST: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
+#[cfg(feature = "coop")]
+static COOP_OBJ_NAV_RES: Mutex<DirectBlipResourceBuf> =
+    Mutex::new(DirectBlipResourceBuf([0u8; 0x60]));
+#[cfg(feature = "coop")]
+static NAV_RADIUS_BLIP: AtomicI32 = AtomicI32::new(0);
+
+/// Creates or moves the native objective blip and turns on its GPS route.
+#[cfg(feature = "coop")]
+fn place_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &str) {
+    crate::coop::set_objective_overlay(Some(pos));
+    if base <= 0x10000 || !pos.iter().all(|c| c.is_finite()) {
+        return;
+    }
+    let mut handle = COOP_OBJ_NAV_BLIP.load(Ordering::Acquire);
+    if handle != 0 && !blip_handle_is_alive_direct(base, rvas, handle) {
+        handle = 0;
+        COOP_OBJ_NAV_BLIP.store(0, Ordering::Release);
+    }
+    let moved = COOP_OBJ_NAV_LAST
+        .try_lock()
+        .map(|last| (last[0] - pos[0]).hypot(last[1] - pos[1]) > 1.0)
+        .unwrap_or(true);
+    if handle != 0 && moved && rvas.fn_set_blip_coords != 0 {
+        let pos4 = Align16F32x4([pos[0], pos[1], pos[2], 0.0]);
+        let set_c: extern "system" fn(i32, *const Align16F32x4) -> u8 =
+            unsafe { std::mem::transmute((base + rvas.fn_set_blip_coords) as usize) };
+        let _ = set_c(handle, &pos4);
+        if let Ok(mut last) = COOP_OBJ_NAV_LAST.try_lock() {
+            *last = pos;
+        }
+    }
+    if handle == 0 {
+        handle = create_coop_objective_blip(base, rvas, pos, name);
+        COOP_OBJ_NAV_BLIP.store(handle, Ordering::Release);
+        if let Ok(mut last) = COOP_OBJ_NAV_LAST.try_lock() {
+            *last = pos;
+        }
+    }
+    if handle != 0 {
+        enable_coop_objective_route(base, rvas, handle);
+    }
+}
+
+#[cfg(feature = "coop")]
+fn create_coop_objective_blip(base: u64, rvas: &RvaTable, pos: [f32; 3], name: &str) -> i32 {
+    let style = resolve_valid_blip_style(base, rvas, 0, false);
+    let pos4 = Align16F32x4([pos[0], pos[1], pos[2], 0.0]);
+    if rvas.fn_blip_create_resource_direct != 0
+        && let Ok(mut res) = COOP_OBJ_NAV_RES.try_lock()
+    {
+        res.0.fill(0);
+        let ctor: extern "system" fn(*mut DirectBlipResourceBuf, *const u32, *const Align16F32x4) =
+            unsafe { std::mem::transmute((base + rvas.fn_blip_create_resource_direct) as usize) };
+        ctor(&mut *res, &style, &pos4);
+        let handle = i32::from_le_bytes([res.0[0x10], res.0[0x11], res.0[0x12], res.0[0x13]]);
+        let ctx = u64::from_le_bytes([
+            res.0[0x38],
+            res.0[0x39],
+            res.0[0x3a],
+            res.0[0x3b],
+            res.0[0x3c],
+            res.0[0x3d],
+            res.0[0x3e],
+            res.0[0x3f],
+        ]);
+        COOP_OBJ_NAV_CTX.store(ctx, Ordering::Release);
+        if handle != 0 {
+            if rvas.fn_set_blip_sprite != 0 {
+                let set_sp: extern "system" fn(i32, u32, u8) =
+                    unsafe { std::mem::transmute((base + rvas.fn_set_blip_sprite) as usize) };
+                set_sp(handle, 1, 1);
+            }
+            set_native_blip_name_direct(base, rvas, handle, name);
+            return handle;
+        }
+    }
+    let created = create_native_blip_direct(base, rvas, style, false, false, pos, 0.0, 1, &[], name);
+    if created != 0 && rvas.fn_blip_resolve_ptr != 0 {
+        let resolve: extern "system" fn(i32) -> u64 =
+            unsafe { std::mem::transmute((base + rvas.fn_blip_resolve_ptr) as usize) };
+        COOP_OBJ_NAV_CTX.store(resolve(created), Ordering::Release);
+    }
+    created
+}
+
+#[cfg(feature = "coop")]
+fn enable_coop_objective_route(base: u64, rvas: &RvaTable, handle: i32) {
+    let ctx = COOP_OBJ_NAV_CTX.load(Ordering::Acquire);
+    if handle == 0 || ctx <= 0x10000 {
+        return;
+    }
+    // Same verified call the guest mission objective uses: the resource context must be passed,
+    // otherwise the objective flag stays off and no GPS route is built.
+    if rvas.fn_blip_set_objective_direct != 0 {
+        let set_obj: extern "system" fn(i32, u64, u8) =
+            unsafe { std::mem::transmute((base + rvas.fn_blip_set_objective_direct) as usize) };
+        set_obj(handle, ctx, 1);
+    }
+    if rvas.fn_set_objective_blip_active != 0 {
+        let set_active: extern "system" fn(i32, u64, u8) =
+            unsafe { std::mem::transmute((base + rvas.fn_set_objective_blip_active) as usize) };
+        set_active(handle, ctx, 1);
+    }
+}
+
+#[cfg(feature = "coop")]
+fn clear_coop_objective_blip(base: u64, rvas: &RvaTable) {
+    crate::coop::set_objective_overlay(None);
+    let handle = COOP_OBJ_NAV_BLIP.swap(0, Ordering::AcqRel);
+    COOP_OBJ_NAV_CTX.store(0, Ordering::Release);
+    if let Ok(mut last) = COOP_OBJ_NAV_LAST.try_lock() {
+        *last = [0.0; 3];
+    }
+    if handle == 0 {
+        return;
+    }
+    if rvas.fn_blip_destroy_resource_direct != 0
+        && let Ok(mut res) = COOP_OBJ_NAV_RES.try_lock()
+    {
+        let cur = i32::from_le_bytes([res.0[0x10], res.0[0x11], res.0[0x12], res.0[0x13]]);
+        if cur == handle || cur == 0 {
+            res.0[0x10..0x14].copy_from_slice(&handle.to_le_bytes());
+            let destroy: extern "system" fn(*mut DirectBlipResourceBuf) = unsafe {
+                std::mem::transmute((base + rvas.fn_blip_destroy_resource_direct) as usize)
+            };
+            destroy(&mut *res);
+            res.0.fill(0);
+            return;
+        }
+    }
+    destroy_native_blip_direct(base, rvas, handle);
+    if rvas.fn_remove_blip != 0 {
+        let mut h = handle;
+        let rem: extern "system" fn(*mut i32) =
+            unsafe { std::mem::transmute((base + rvas.fn_remove_blip) as usize) };
+        rem(&mut h);
+    }
+}
+
 /// Keeps a native GPS route and pause-map / minimap blip on the live heist or race objective.
 /// Re-applies if the waypoint is missing or drifted, and clears both on finish, abort, or leave.
 #[cfg(feature = "coop")]
 fn step_coop_objective_nav(base: u64, rvas: &RvaTable) {
-    static NAV_BLIP: AtomicI32 = AtomicI32::new(0);
-    static NAV_RADIUS_BLIP: AtomicI32 = AtomicI32::new(0);
-    static NAV_LAST: Mutex<[f32; 3]> = Mutex::new([0.0; 3]);
-    static NAV_OWNED: AtomicBool = AtomicBool::new(false);
-
-    let goal = crate::coop::heist_nav_goal().or_else(crate::coop::event_nav_goal);
+    let activity = crate::coop::heist_nav_goal().or_else(crate::coop::event_nav_goal);
+    let shared = COOP_SHARED_OBJECTIVE.try_lock().ok().and_then(|g| *g);
     let hotzone = crate::coop::current_event_snapshot();
     let want_radius = hotzone.kind == crate::coop::EVENT_KIND_HOTZONE
         && matches!(hotzone.phase, 1 | crate::coop::EVENT_PHASE_LIVE);
 
-    let clear_nav = |base: u64, rvas: &RvaTable| {
-        let h = NAV_BLIP.swap(0, Ordering::AcqRel);
-        if h != 0 {
-            destroy_native_blip_direct(base, rvas, h);
+    let goal = activity.or(shared).filter(|p| p.iter().all(|c| c.is_finite()) && p[0].hypot(p[1]) > 1.0);
+    let Some(pos) = goal else {
+        if COOP_OBJECTIVE_FROM_ACTIVITY.swap(false, Ordering::AcqRel)
+            || COOP_OBJ_NAV_BLIP.load(Ordering::Acquire) != 0
+        {
+            clear_coop_objective_blip(base, rvas);
+        } else {
+            crate::coop::set_objective_overlay(None);
         }
         let rh = NAV_RADIUS_BLIP.swap(0, Ordering::AcqRel);
         if rh != 0 {
             destroy_native_blip_direct(base, rvas, rh);
         }
-        if NAV_OWNED.swap(false, Ordering::AcqRel)
-            && let Some(cur) = read_native_waypoint_coords(base, rvas)
-            && let Ok(last) = NAV_LAST.try_lock()
-            && (cur[0] - last[0]).hypot(cur[1] - last[1]) < 12.0
-        {
-            apply_clear_waypoint(base, rvas);
-        }
-    };
-
-    let Some(pos) = goal.filter(|p| p.iter().all(|c| c.is_finite()) && p[0].hypot(p[1]) > 1.0) else {
-        clear_nav(base, rvas);
         return;
     };
 
-    let moved = NAV_LAST
-        .try_lock()
-        .map(|last| (last[0] - pos[0]).hypot(last[1] - pos[1]) > 2.0)
-        .unwrap_or(true);
-    let native = read_native_waypoint_coords(base, rvas);
-    let waypoint_ok = native.is_some_and(|cur| (cur[0] - pos[0]).hypot(cur[1] - pos[1]) <= 8.0);
-    if !waypoint_ok {
-        apply_set_new_waypoint(base, rvas, pos);
-        NAV_OWNED.store(true, Ordering::Release);
-    }
-    if let Ok(mut last) = NAV_LAST.try_lock() {
-        *last = pos;
-    }
-
-    let mut handle = NAV_BLIP.load(Ordering::Acquire);
-    if handle != 0 && !blip_handle_is_alive_direct(base, rvas, handle) {
-        handle = 0;
-        NAV_BLIP.store(0, Ordering::Release);
-    }
-    if handle == 0 || moved {
-        if handle != 0 {
-            destroy_native_blip_direct(base, rvas, handle);
+    COOP_OBJECTIVE_FROM_ACTIVITY.store(activity.is_some(), Ordering::Release);
+    let label = if crate::coop::heist_nav_goal().is_some() {
+        "Co-Op Heist"
+    } else if crate::coop::event_nav_goal().is_some() {
+        "Races & Challenges"
+    } else {
+        "Shared Waypoint"
+    };
+    // Prefer the real waypoint native when it exists; otherwise the objective blip carries the route.
+    if rvas.fn_set_new_waypoint != 0 {
+        let native = read_native_waypoint_coords(base, rvas);
+        let waypoint_ok = native.is_some_and(|cur| (cur[0] - pos[0]).hypot(cur[1] - pos[1]) <= 8.0);
+        if !waypoint_ok {
+            apply_set_new_waypoint(base, rvas, pos);
         }
-        let style = resolve_valid_blip_style(base, rvas, 0, false);
-        let created = create_native_blip_direct(
-            base,
-            rvas,
-            style,
-            false,
-            false,
-            pos,
-            0.0,
-            1,
-            &[],
-            "Co-Op Objective",
-        );
-        NAV_BLIP.store(created, Ordering::Release);
     }
+    place_coop_objective_blip(base, rvas, pos, label);
 
     if want_radius {
         let mut rh = NAV_RADIUS_BLIP.load(Ordering::Acquire);
-        if rh != 0 && (!blip_handle_is_alive_direct(base, rvas, rh) || moved) {
-            destroy_native_blip_direct(base, rvas, rh);
+        if rh != 0 && !blip_handle_is_alive_direct(base, rvas, rh) {
             rh = 0;
             NAV_RADIUS_BLIP.store(0, Ordering::Release);
         }

@@ -1689,6 +1689,7 @@ pub struct CoopMinimapBlip {
     pub is_passive: bool,
     pub veh_type_icon: u8,
     pub is_story_partner: bool,
+    pub is_objective: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -2227,6 +2228,10 @@ pub fn active_killfeed() -> Vec<CoopKillfeedEntry> { Vec::new() }
 pub fn update_local_minimap_basis(_pos: [f32; 3], _heading_deg: f32) {}
 #[inline(always)]
 pub fn minimap_blips_snapshot() -> Vec<CoopMinimapBlip> { Vec::new() }
+#[inline(always)]
+pub fn set_objective_overlay(_pos: Option<[f32; 3]>) {}
+#[inline(always)]
+pub fn objective_overlay_active() -> bool { false }
 #[inline(always)]
 pub fn scoreboard_snapshot() -> Vec<CoopScoreboardRow> { Vec::new() }
 #[inline(always)]

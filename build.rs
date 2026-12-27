@@ -236,6 +236,7 @@ fn parse_rva_entries(text: &str) -> Vec<(u64, u64)> {
 fn generate_empty_rs() -> String {
     String::from(
         "pub const HAS_EMBEDDED_RVAS: bool = false;\n\
+         pub const EMBEDDED_RVA_MARKER: &[u8] = b\"\";\n\
          pub const EMBEDDED_RVA_PAIRS: &[(u64, u64)] = &[];\n\
          pub const EMBEDDED_VEH_MOD_CATS: &[(&str, u32)] = &[];\n\
          pub const EMBEDDED_BUILTIN_VEHS: &[(&str, &str, u64)] = &[];\n",
@@ -252,6 +253,8 @@ fn generate_packed_rs(text: &str) -> String {
 
     let mut out = String::with_capacity(rvas.len() * 44 + veh_mod_cats.len() * 40 + 512);
     out.push_str("pub const HAS_EMBEDDED_RVAS: bool = true;\n");
+    // Plain marker so the installer can confirm the shipped DLL actually contains the table.
+    out.push_str("pub static EMBEDDED_RVA_MARKER: &[u8] = b\"MENYOO_EMBEDDED_RVA_TABLE\";\n");
     out.push_str("pub const EMBEDDED_RVA_PAIRS: &[(u64, u64)] = &[\n");
     for (idx, &(kh, val)) in rvas.iter().enumerate() {
         let masked = mask_rva_u64(val, idx as u64, kh);

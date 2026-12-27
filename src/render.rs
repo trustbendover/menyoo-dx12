@@ -10369,6 +10369,14 @@ impl MenyooRenderer {
             let bx = cx + nx * half_w;
             let by = cy + ny * half_h;
 
+            if blip.is_objective {
+                let r = 6.4f32;
+                self.canvas.fill_triangle((bx, by - r), (bx + r, by), (bx - r, by), gold);
+                self.canvas.fill_triangle((bx, by + r), (bx + r, by), (bx - r, by), gold);
+                self.canvas.stroke_circle(bx, by, r + 1.6, 1.4, dark);
+                continue;
+            }
+
             let col = if blip.is_dead {
                 Rgba::new(148, 163, 184, 195)
             } else if blip.is_it {

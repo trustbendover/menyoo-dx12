@@ -1,5 +1,8 @@
 @echo off
 title Menyoo DX12 - 1-Click Auto-Updater
+rem v4.4.1: install.ps1 -Update copies a missing rvas.json / names.json from an
+rem existing runner menyooStuff folder (Vodka, LMB, sibling installs) and never
+rem overwrites a populated rvas.json already in the target folder.
 (
     if exist "%~dp0scripts\install.ps1" (
         powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\install.ps1" -Update %*

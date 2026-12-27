@@ -1,6 +1,6 @@
 [package]
 name = "menyoo-plugin-sdk"
-version = "4.3.2"
+version = "4.4.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"

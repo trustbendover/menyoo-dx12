@@ -40,7 +40,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$SCRIPT_VERSION = "v4.3.2"
+$SCRIPT_VERSION = "v4.4.1"
 $RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $AmericasDetectScript = Join-Path $PSScriptRoot "americas-detect.ps1"
 if (Test-Path -LiteralPath $AmericasDetectScript -PathType Leaf) {
@@ -1557,6 +1557,146 @@ credited in the menu footer bar.
             Write-Host "[Names] Preserved existing up-to-date names.json ($existingNamesCount entries): $namesDst" -ForegroundColor Yellow
         }
     }
+
+    # Fresh LMB/Vodka folders often have no rvas.json. Copy a populated table from
+    # another runner install, but never replace a populated rvas.json already here.
+    Sync-MissingRunnerDataFiles $TargetStuff
+}
+
+function Add-UniquePath([System.Collections.Generic.List[string]]$List, [string]$Path) {
+    if (-not $Path) { return }
+    try {
+        $full = [System.IO.Path]::GetFullPath($Path)
+    } catch {
+        return
+    }
+    if (-not $List.Contains($full)) {
+        [void]$List.Add($full)
+    }
+}
+
+function Get-KnownRunnerMenyooStuffDirs([string]$TargetStuff) {
+    $dirs = New-Object System.Collections.Generic.List[string]
+    if ($env:LOCALAPPDATA) {
+        Add-UniquePath $dirs (Join-Path $env:LOCALAPPDATA "AmericasLauncher\sources\vodka\target\release\menyooStuff")
+        Add-UniquePath $dirs (Join-Path $env:LOCALAPPDATA "AmericasLauncher\sources\larp\target\release\menyooStuff")
+        Add-UniquePath $dirs (Join-Path $env:LOCALAPPDATA "AmericasLauncher\sources\lmb\target\release\menyooStuff")
+        Add-UniquePath $dirs (Join-Path $env:LOCALAPPDATA "larp\menyooStuff")
+        Add-UniquePath $dirs (Join-Path $env:LOCALAPPDATA "larp\mods\menyooStuff")
+        Add-UniquePath $dirs (Join-Path $env:LOCALAPPDATA "darner\menyooStuff")
+        Add-UniquePath $dirs (Join-Path $env:LOCALAPPDATA "darner\mods\menyooStuff")
+        $sources = Join-Path $env:LOCALAPPDATA "AmericasLauncher\sources"
+        if (Test-Path -LiteralPath $sources -PathType Container) {
+            Get-ChildItem -LiteralPath $sources -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                Add-UniquePath $dirs (Join-Path $_.FullName "target\release\menyooStuff")
+                Add-UniquePath $dirs (Join-Path $_.FullName "menyooStuff")
+                Add-UniquePath $dirs (Join-Path $_.FullName "bin\menyooStuff")
+                Add-UniquePath $dirs (Join-Path $_.FullName "mods\menyooStuff")
+            }
+        }
+    }
+    if ($TargetStuff) {
+        try {
+            $targetFull = [System.IO.Path]::GetFullPath($TargetStuff)
+            $runnerDir = Split-Path -Parent $targetFull
+            $parentDir = Split-Path -Parent $runnerDir
+            Add-UniquePath $dirs (Join-Path $runnerDir "menyooStuff")
+            Add-UniquePath $dirs (Join-Path $runnerDir "bin\menyooStuff")
+            Add-UniquePath $dirs (Join-Path $runnerDir "mods\menyooStuff")
+            if ($parentDir) {
+                Add-UniquePath $dirs (Join-Path $parentDir "menyooStuff")
+                Add-UniquePath $dirs (Join-Path $parentDir "bin\menyooStuff")
+                Add-UniquePath $dirs (Join-Path $parentDir "mods\menyooStuff")
+                Get-ChildItem -LiteralPath $parentDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                    Add-UniquePath $dirs (Join-Path $_.FullName "menyooStuff")
+                    Add-UniquePath $dirs (Join-Path $_.FullName "bin\menyooStuff")
+                    Add-UniquePath $dirs (Join-Path $_.FullName "mods\menyooStuff")
+                    Add-UniquePath $dirs (Join-Path $_.FullName "target\release\menyooStuff")
+                }
+                $grandDir = Split-Path -Parent $parentDir
+                if ($grandDir -and (Test-Path -LiteralPath $grandDir -PathType Container)) {
+                    Get-ChildItem -LiteralPath $grandDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                        Add-UniquePath $dirs (Join-Path $_.FullName "menyooStuff")
+                        Add-UniquePath $dirs (Join-Path $_.FullName "bin\menyooStuff")
+                        Add-UniquePath $dirs (Join-Path $_.FullName "mods\menyooStuff")
+                        Add-UniquePath $dirs (Join-Path $_.FullName "target\release\menyooStuff")
+                    }
+                }
+            }
+        } catch {}
+    }
+    if (Get-Command Find-AmericasLauncherInstallTargets -ErrorAction SilentlyContinue) {
+        foreach ($at in @(Find-AmericasLauncherInstallTargets)) {
+            $root = $null
+            if ($at -is [string]) { $root = $at }
+            elseif ($at.PSObject.Properties["Path"]) { $root = [string]$at.Path }
+            elseif ($at.PSObject.Properties["Dir"]) { $root = [string]$at.Dir }
+            elseif ($at.PSObject.Properties["GameDir"]) { $root = [string]$at.GameDir }
+            if ($root) {
+                Add-UniquePath $dirs (Join-Path $root "menyooStuff")
+                Add-UniquePath $dirs (Join-Path $root "bin\menyooStuff")
+                Add-UniquePath $dirs (Join-Path $root "mods\menyooStuff")
+            }
+        }
+    }
+    return $dirs
+}
+
+function Sync-MissingRunnerDataFiles([string]$TargetStuff) {
+    if (-not $TargetStuff) { return }
+    if (-not (Test-Path -LiteralPath $TargetStuff -PathType Container)) {
+        New-Item -ItemType Directory -Path $TargetStuff -Force | Out-Null
+    }
+    $targetFull = [System.IO.Path]::GetFullPath($TargetStuff)
+    $rvasDst = Join-Path $targetFull "rvas.json"
+    $namesDst = Join-Path $targetFull "names.json"
+    $needRvas = -not (Test-Path -LiteralPath $rvasDst -PathType Leaf)
+    $needNames = -not (Test-Path -LiteralPath $namesDst -PathType Leaf)
+    if (-not $needRvas -and -not $needNames) { return }
+
+    foreach ($srcDir in @(Get-KnownRunnerMenyooStuffDirs $targetFull)) {
+        if (-not $srcDir) { continue }
+        try {
+            if ([System.IO.Path]::GetFullPath($srcDir).TrimEnd('\') -ieq $targetFull.TrimEnd('\')) { continue }
+        } catch { continue }
+        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) { continue }
+
+        if ($needRvas) {
+            $srcRvas = Join-Path $srcDir "rvas.json"
+            if ((Test-Path -LiteralPath $srcRvas -PathType Leaf) -and ((Get-PopulatedRvaCount $srcRvas) -gt 0)) {
+                if (Test-Path -LiteralPath $rvasDst -PathType Leaf) {
+                    $needRvas = $false
+                } else {
+                    Copy-Item -LiteralPath $srcRvas -Destination $rvasDst
+                    Write-Host "[Migrate] Copied rvas.json from existing runner folder: $srcRvas" -ForegroundColor Green
+                    $needRvas = $false
+                }
+            }
+        }
+        if ($needNames) {
+            $srcNames = Join-Path $srcDir "names.json"
+            if ((Test-Path -LiteralPath $srcNames -PathType Leaf) -and ((Get-PopulatedNamesCount $srcNames) -gt 0)) {
+                if (Test-Path -LiteralPath $namesDst -PathType Leaf) {
+                    $needNames = $false
+                } else {
+                    Copy-Item -LiteralPath $srcNames -Destination $namesDst
+                    Write-Host "[Migrate] Copied names.json from existing runner folder: $srcNames" -ForegroundColor Green
+                    $needNames = $false
+                }
+            }
+        }
+        if (-not $needRvas -and -not $needNames) { return }
+    }
+}
+
+function Test-ProxyHasEmbeddedRvas([string]$DllPath) {
+    if (-not $DllPath -or -not (Test-Path -LiteralPath $DllPath -PathType Leaf)) { return $false }
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($DllPath)
+        $hay = [System.Text.Encoding]::ASCII.GetString($bytes)
+        return $hay.Contains("MENYOO_EMBEDDED_RVA_TABLE")
+    } catch {}
+    return $false
 }
 
 function Get-PrimaryDisplayAspectRatio {
@@ -3144,12 +3284,16 @@ function Install-IntoGameFolder([string]$Dir, [bool]$AllowRedirect = $false, [st
     $instSchema = Get-RvaSchemaVersion $installedRvasPath
     $instRvas   = Get-PopulatedRvaCount $installedRvasPath
     $expSchema  = Get-RvaSchemaVersion "$RepoRoot\config\rvas.example.json"
+    $embeddedRvas = Test-ProxyHasEmbeddedRvas $installedProxyPath
     if ($instRvas -gt 0) {
         $schemaTag  = if ($expSchema -gt 0 -and $instSchema -lt $expSchema) { "Built-in v$expSchema + v$instSchema override ($instRvas entries)" } elseif ($instSchema -gt 0) { "v$instSchema ($instRvas entries -- OK)" } else { "$instRvas entries" }
         Write-Host "  RVA Database         : $schemaTag" -ForegroundColor Green
-    } else {
+    } elseif ($embeddedRvas) {
         $embVer = if ($expSchema -gt 0) { "Schema v$expSchema " } else { "" }
-        Write-Host "  RVA Database         : Built-in embedded (${embVer}inside dxgi.dll -- ready to play!)" -ForegroundColor Green
+        Write-Host "  RVA Database         : Built-in embedded (${embVer}inside the proxy DLL -- ready to play!)" -ForegroundColor Green
+    } else {
+        Write-Host "  RVA Database         : MISSING (no populated rvas.json and no embedded RVA table in the proxy DLL)" -ForegroundColor Yellow
+        Write-Host "                         Trainer rows such as Online stay hidden until rvas.json is present or this build embeds RVAs." -ForegroundColor Yellow
     }
     Write-Host "  Install Mode         : $(Get-MenyooInstallModeLabel $effectiveMode)" -ForegroundColor Cyan
     if (($effectiveMode -eq "both" -or $effectiveMode -eq "online") -and ($fwStatus -in @("applied", "applied-elevated", "already-present"))) {

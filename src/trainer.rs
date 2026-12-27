@@ -3357,6 +3357,8 @@ pub(crate) const fn unmask_rva_u32(masked: u32, idx: u64, key_hash: u64) -> u32 
 
 /// Returns `true` when compiled-in zero-string packed default RVAs are embedded in this binary.
 pub fn has_embedded_rvas() -> bool {
+    // Keep the installer-visible marker in the linked binary when a table is embedded.
+    let _ = std::hint::black_box(embedded_rvas_gen::EMBEDDED_RVA_MARKER);
     embedded_rvas_gen::HAS_EMBEDDED_RVAS && !embedded_rvas_gen::EMBEDDED_RVA_PAIRS.is_empty()
 }
 

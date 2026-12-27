@@ -1337,6 +1337,8 @@ pub struct CoopMinimapBlip {
     pub veh_type_icon: u8,
     /// `v4.3.0`: `true` when this peer is the lobby's Designated Story Partner (P2).
     pub is_story_partner: bool,
+    /// `v4.4.1`: Heist, race, challenge, or shared-waypoint objective drawn on the radar.
+    pub is_objective: bool,
 }
 
 /// One row of the Free-Roam Player List / Scoreboard overlay (`Z` / menu).
@@ -2496,6 +2498,8 @@ static COOP_LAST_CONN_STATUS: Mutex<String> = Mutex::new(String::new());
 static COOP_LAST_CONN_ERROR: Mutex<Option<String>> = Mutex::new(None);
 static COOP_PUBLIC_ROOMS_STATUS: Mutex<String> = Mutex::new(String::new());
 static COOP_MINIMAP_BASIS: Mutex<LocalMinimapBasis> = Mutex::new(LocalMinimapBasis::new());
+/// Live heist / race / shared-waypoint coordinate for the radar overlay backup.
+static COOP_OBJECTIVE_OVERLAY: Mutex<Option<[f32; 3]>> = Mutex::new(None);
 static COOP_REGION_REGISTRY: Mutex<RegionRegistryState> = Mutex::new(RegionRegistryState::new());
 
 struct RegionRegistryState {
@@ -2717,7 +2721,7 @@ pub fn should_draw_session_bar() -> bool {
 pub fn should_draw_minimap_blips() -> bool {
     COOP_ACTIVE.load(Ordering::Relaxed)
         && COOP_SHOW_MINIMAP_BLIPS.load(Ordering::Relaxed)
-        && COOP_PEER_COUNT.load(Ordering::Relaxed) > 0
+        && (COOP_PEER_COUNT.load(Ordering::Relaxed) > 0 || objective_overlay_active())
 }
 
 /// Fast `0.00 ms` atomic check for live fading PvP killfeed entries (`6 s` auto-expiry).
@@ -4521,8 +4525,12 @@ fn publish_hud_snapshot_locked(rt: &mut CoopRuntime, now_ms: u64) {
                 veh_type_icon: peer.veh_type_icon,
                 is_story_partner: rt.designated_story_partner_peer_id != 0
                     && peer.peer_id == rt.designated_story_partner_peer_id,
+                is_objective: false,
             });
         }
+    }
+    if let Some(obj) = objective_minimap_blip() {
+        minimap_blips.push(obj);
     }
 
     rt.chat_messages
@@ -6354,6 +6362,9 @@ pub fn minimap_blips_snapshot() -> Vec<CoopMinimapBlip> {
     if !should_draw_minimap_blips() {
         return Vec::new();
     }
+    if COOP_PEER_COUNT.load(Ordering::Relaxed) == 0 {
+        return objective_minimap_blip().into_iter().collect();
+    }
     let basis = match COOP_MINIMAP_BASIS.try_lock() {
         Ok(b) if b.valid => *b,
         _ => return Vec::new(),
@@ -6406,9 +6417,49 @@ pub fn minimap_blips_snapshot() -> Vec<CoopMinimapBlip> {
             veh_type_icon: peer.veh_type_icon,
             is_story_partner: rt.designated_story_partner_peer_id != 0
                 && peer.peer_id == rt.designated_story_partner_peer_id,
+            is_objective: false,
         });
     }
+    if let Some(obj) = objective_minimap_blip() {
+        out.push(obj);
+    }
     out
+}
+
+/// Publishes the live objective coordinate used by the radar overlay backup.
+pub fn set_objective_overlay(pos: Option<[f32; 3]>) {
+    if let Ok(mut slot) = COOP_OBJECTIVE_OVERLAY.lock() {
+        *slot = pos.filter(|p| p.iter().all(|c| c.is_finite()) && p[0].hypot(p[1]) > 1.0);
+    }
+}
+
+pub fn objective_overlay_active() -> bool {
+    COOP_OBJECTIVE_OVERLAY
+        .try_lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some()
+}
+
+fn objective_minimap_blip() -> Option<CoopMinimapBlip> {
+    let goal = COOP_OBJECTIVE_OVERLAY.try_lock().ok().and_then(|g| *g)?;
+    let basis = COOP_MINIMAP_BASIS.try_lock().ok().filter(|b| b.valid).map(|b| *b)?;
+    let rad = basis.heading_deg.to_radians();
+    let sin_h = rad.sin();
+    let cos_h = rad.cos();
+    let dx = goal[0] - basis.pos[0];
+    let dy = goal[1] - basis.pos[1];
+    let dz = goal[2] - basis.pos[2];
+    Some(CoopMinimapBlip {
+        peer_id: 0,
+        name: "Objective".to_owned(),
+        rel_x: dx * cos_h + dy * sin_h,
+        rel_y: dx * -sin_h + dy * cos_h,
+        distance_m: (dx * dx + dy * dy + dz * dz).sqrt(),
+        rel_z: dz,
+        is_objective: true,
+        ..Default::default()
+    })
 }
 
 fn build_scoreboard_rows_locked(rt: &CoopRuntime) -> Vec<CoopScoreboardRow> {

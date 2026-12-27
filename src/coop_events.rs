@@ -480,7 +480,10 @@ pub fn event_nav_goal() -> Option<[f32; 3]> {
     }
     match rt.snap.kind {
         EVENT_KIND_SPRINT | EVENT_KIND_CIRCUIT => rt.snap.checkpoints.get(usize::from(rt.local_cp)).copied(),
-        EVENT_KIND_HOTZONE => Some(rt.snap.zone_pos),
+        EVENT_KIND_HOTZONE | EVENT_KIND_WANTED | EVENT_KIND_SPEED => {
+            let zone = rt.snap.zone_pos;
+            (zone.iter().all(|c| c.is_finite()) && zone[0].hypot(zone[1]) > 1.0).then_some(zone)
+        }
         _ => None,
     }
 }
